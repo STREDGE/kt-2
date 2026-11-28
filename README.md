@@ -18,3 +18,7 @@
 Клавиатура: WASD, мышь — прицел и огонь, пробел — умение, 1/2 — зелья, Q/E — поворот камеры, I — сумка.
 
 APK: нужны Android SDK (platform 35, NDK, CMake 3.22.1), JDK 17+ и Gradle 8.10 — `gradle -p android assembleRelease`.
+
+## Графика
+
+Мешки добычи берутся из `art/loot_bags.png` (7 штук по 32×32, от дешёвого к ценному). После правки картинки: `python3 tools/png_to_inc.py art/loot_bags.png src/game/loot_bags.inc kLootBags`.

@@ -12,7 +12,7 @@ enum Ev : uint8_t {
 };
 enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
-constexpr uint8_t kVersion = 3;
+constexpr uint8_t kVersion = 4;
 constexpr float kPlayerR = 0.35f;
 
 float angleTo(V2 a, V2 b) { return std::atan2(b.y - a.y, b.x - a.x); }
@@ -1083,22 +1083,22 @@ void Sim::spawnBag(V2 at, const std::vector<uint16_t>& items, int owner) {
     b.pos = at;
     b.owner = int8_t(owner);
     b.life = owner >= 0 ? 90.0f : 45.0f;
-    // Bag colour follows the most valuable item: 0 brown, 1 purple, 2 pink, 3 red, 4 white.
+    // Bag follows the most valuable item: 0 brown, 1 pink, 2 purple, 3 elixir, 4 blue, 5 white, 6 red (boss unique).
     int rank = 0;
     for (size_t k = 0; k < items.size() && k < kInvSize; ++k) {
         b.items[k] = items[k];
         const ItemDef& d = itemDef(items[k]);
         int r = 0;
-        if (d.unique) r = 4;
+        if (d.unique) r = 6;
         else if (d.cat == IC_STATPOT) r = 3;
-        else if (d.cat == IC_WEAPON || d.cat == IC_ARMOR) r = d.tier >= 12 ? 4 : d.tier >= 10 ? 3 : d.tier >= 8 ? 2 : d.tier >= 5 ? 1 : 0;
-        else if (d.cat == IC_ABILITY || d.cat == IC_RING) r = d.tier >= 6 ? 4 : d.tier >= 5 ? 3 : d.tier >= 4 ? 2 : d.tier >= 2 ? 1 : 0;
+        else if (d.cat == IC_WEAPON || d.cat == IC_ARMOR) r = d.tier >= 11 ? 5 : d.tier >= 9 ? 4 : d.tier >= 7 ? 2 : d.tier >= 5 ? 1 : 0;
+        else if (d.cat == IC_ABILITY || d.cat == IC_RING) r = d.tier >= 5 ? 5 : d.tier >= 4 ? 4 : d.tier >= 3 ? 2 : d.tier >= 2 ? 1 : 0;
         rank = std::max(rank, r);
     }
     b.tier = uint8_t(rank);
     bags.push_back(b);
     sendBag(b);
-    if (canSee(b)) sfx(Sfx::Loot, 0.4f + b.tier * 0.12f, 1.1f - b.tier * 0.1f);
+    if (canSee(b)) sfx(Sfx::Loot, 0.4f + b.tier * 0.08f, 1.1f - b.tier * 0.07f);
 }
 
 void Sim::sendBag(const Bag& b) {
