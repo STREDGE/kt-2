@@ -5,10 +5,11 @@
 
 #include "../engine/audio.h"
 #include "../engine/renderer.h"
+#include "account.h"
 #include "sim.h"
 #include "sprites.h"
 
-enum class GKey { Up, Down, Left, Right, Ability, HpPot, MpPot, RotL, RotR, Inventory, Confirm, Back, Backspace, Count };
+enum class GKey { Up, Down, Left, Right, Ability, HpPot, MpPot, RotL, RotR, Inventory, Confirm, Back, Backspace, Hub, Enter, Count };
 enum class TouchAction { Down, Move, Up };
 
 class Game {
@@ -28,13 +29,15 @@ public:
     void autoHost(int cls);
     void autoJoin(const std::string& ip, int cls);
     void setBot(bool b) { bot_ = b; }
+    void debugDungeon(int d) { sim_.debugDungeon(d); }
 
 private:
     enum class Screen { Title, ClassSelect, Connect, Connecting, Play };
     enum Action {
-        A_NONE, A_PLAY, A_JOIN, A_QUIT, A_CLASS0, A_CLASS1, A_CLASS2, A_CLASS3, A_BACK, A_CONNECT, A_KEY0,
-        A_KEYDOT = A_KEY0 + 10, A_KEYDEL, A_PAUSE, A_RESUME, A_MENU, A_INV, A_HPPOT, A_MPPOT, A_ABILITY, A_ROTL, A_ROTR,
-        A_LOOT0, A_INVSLOT0 = A_LOOT0 + 8, A_EQUIP = A_INVSLOT0 + 8, A_DROP, A_NEWHERO, A_EQSLOT0
+        A_NONE, A_PLAY, A_JOIN, A_QUIT, A_BACK, A_CONNECT, A_KEY0, A_KEYDOT = A_KEY0 + 10, A_KEYDEL, A_PAUSE,
+        A_RESUME, A_MENU, A_INV, A_HPPOT, A_MPPOT, A_ABILITY, A_ROTL, A_ROTR, A_DROP, A_NEWHERO, A_EQUIP, A_ENTER,
+        A_HUB, A_VAULT, A_CLASS0, A_LOOT0 = A_CLASS0 + 16, A_INVSLOT0 = A_LOOT0 + 8, A_EQSLOT0 = A_INVSLOT0 + 8,
+        A_VSLOT0 = A_EQSLOT0 + 4, A_VINV0 = A_VSLOT0 + 24, A_END = A_VINV0 + 8
     };
     struct UiButton {
         float x, y, w, h;
@@ -70,6 +73,12 @@ private:
     void shadowText(float x, float y, float px, const std::string& s, V4 c, Align a = Align::Left);
     bool isHeld(int action) const;
     void saveIp();
+    void saveAccount();
+    void storeChar();
+    void loadChar();
+    void onDeath();
+    void renderVault();
+    void renderQuest();
 
     Renderer r_;
     Atlas atlas_;
@@ -83,7 +92,12 @@ private:
 
     Screen screen_ = Screen::Title;
     bool joining_ = false;
-    bool paused_ = false, invOpen_ = false;
+    bool paused_ = false, invOpen_ = false, vaultOpen_ = false, deathHandled_ = false;
+    Account account_;
+    int builtMapVersion_ = -1, deathFame_ = 0;
+    float saveT_ = 0;
+    std::string unlockMsg_;
+    float unlockT_ = 0;
     int selInv_ = -1;
     std::string ipText_ = "192.168.1.";
     std::string status_;

@@ -29,6 +29,11 @@ int tileTex(uint8_t t, int x, int y) {
         case T_STONE: return TX_STONE;
         case T_WALL: return TX_WALL_TOP;
         case T_LAVA: return TX_LAVA;
+        case T_DIRT: return TX_DIRT;
+        case T_MOSS: return TX_MOSS;
+        case T_CRYPT: return TX_CRYPT;
+        case T_FORGE: return TX_FORGE;
+        case T_COBBLE: return TX_COBBLE;
         default: return TX_GRASS;
     }
 }
@@ -50,6 +55,7 @@ bool Game::init(int w, int h, Audio* audio, bool touchUi, const std::string& dat
     r_.resize(w, h);
     atlas_.build();
     sim_.audio = audio;
+    account_.load(dataDir_ + "/account.txt");
     std::ifstream f(dataDir_ + "/last_ip.txt");
     std::string ip;
     if (f && std::getline(f, ip) && !ip.empty()) ipText_ = ip;
@@ -69,9 +75,48 @@ void Game::saveIp() {
     if (f) f << ipText_ << "\n";
 }
 
+void Game::saveAccount() { account_.save(dataDir_ + "/account.txt"); }
+
+void Game::storeChar() {
+    Player& p = sim_.me();
+    if (!p.active || !p.alive) return;
+    CharSave& c = account_.ch;
+    c.cls = p.cls; c.level = p.level; c.xp = p.xp; c.totalXp = p.totalXp; c.kills = p.kills;
+    c.bossKills = p.bossKills; c.dungeons = p.dungeons; c.hp = p.hp; c.hpPots = p.hpPots; c.mpPots = p.mpPots;
+    c.stats = p.stats;
+    for (int i = 0; i < ES_COUNT; ++i) c.equip[i] = p.equip[i];
+    for (int i = 0; i < kInvSize; ++i) c.inv[i] = p.inv[i];
+    account_.hasChar = true;
+}
+
+void Game::loadChar() {
+    const CharSave& c = account_.ch;
+    sim_.spawnLocal(c.cls);
+    Player& p = sim_.me();
+    p.level = c.level; p.xp = c.xp; p.totalXp = c.totalXp; p.kills = c.kills; p.bossKills = c.bossKills;
+    p.dungeons = c.dungeons; p.hpPots = c.hpPots; p.mpPots = c.mpPots; p.stats = c.stats;
+    for (int i = 0; i < ES_COUNT; ++i) p.equip[i] = c.equip[i] < itemCount() ? c.equip[i] : 0;
+    for (int i = 0; i < kInvSize; ++i) p.inv[i] = c.inv[i] < itemCount() ? c.inv[i] : 0;
+    p.hp = p.maxHp();
+    p.mp = float(p.maxMp());
+}
+
+void Game::onDeath() {
+    Player& p = sim_.me();
+    deathFame_ = fameFor(p.totalXp, p.kills, p.bossKills, p.dungeons, p.level);
+    account_.fame += deathFame_;
+    account_.bestFame = std::max(account_.bestFame, deathFame_);
+    account_.deaths++;
+    account_.bestLevel[p.cls] = std::max(account_.bestLevel[p.cls], p.level);
+    account_.hasChar = false;
+    saveAccount();
+}
+
 void Game::autoHost(int cls) {
+    account_.hasChar = false;
+    if (cls >= 0) account_.unlocked |= 1u << cls;
     doAction(A_PLAY);
-    doAction(A_CLASS0 + cls);
+    if (cls >= 0) doAction(A_CLASS0 + cls);
 }
 
 void Game::autoJoin(const std::string& ip, int cls) {
@@ -91,6 +136,8 @@ void Game::key(GKey k, bool down) {
         case GKey::HpPot: hpQueued_ = true; break;
         case GKey::MpPot: mpQueued_ = true; break;
         case GKey::Inventory: if (screen_ == Screen::Play) taps_.push_back(A_INV); break;
+        case GKey::Hub: if (screen_ == Screen::Play) taps_.push_back(A_HUB); break;
+        case GKey::Enter: if (screen_ == Screen::Play) taps_.push_back(sim_.world.kind == MAP_HUB && !sim_.portalAt(sim_.me().pos, 1.2f) ? A_VAULT : A_ENTER); break;
         case GKey::Backspace: if (screen_ == Screen::Connect) taps_.push_back(A_KEYDEL); break;
         case GKey::Confirm:
             if (screen_ == Screen::Title) taps_.push_back(menuCursor_ == 0 ? A_PLAY : menuCursor_ == 1 ? A_JOIN : A_QUIT);
@@ -267,6 +314,34 @@ SimInput Game::botInput() {
     float dt = 1.0f / 60.0f;
     botT_ -= dt;
     botLootT_ -= dt;
+    auto wants = [&](uint16_t it) {
+        const ItemDef& d = itemDef(it);
+        if (d.cat == IC_HPPOT || d.cat == IC_MPPOT || d.cat == IC_STATPOT) return true;
+        int s = slotForItem(it);
+        return s >= 0 && canEquip(p.cls, it, s) &&
+               (d.unique || d.tier > itemDef(p.equip[s]).tier || !p.equip[s]);
+    };
+    // In town: walk into the realm portal.
+    if (sim_.world.kind == MAP_HUB) {
+        for (const auto& pt : sim_.portals) {
+            V2 to{pt.pos.x - p.pos.x, pt.pos.y - p.pos.y};
+            float l = std::hypot(to.x, to.y);
+            if (l < 1.0f) { if (botT_ <= 0) { botT_ = 1; taps_.push_back(A_ENTER); } }
+            else in.move = to * (1.0f / l);
+            break;
+        }
+        return in;
+    }
+    // Take dungeon portals when strong enough, leave finished dungeons.
+    if (Portal* pt = sim_.portalAt(p.pos, 6.0f)) {
+        bool go = (pt->kind == MAP_DUNGEON && p.level >= 4 + pt->dungeon * 4) || pt->kind == MAP_HUB;
+        if (go && sim_.role == Role::Host) {
+            V2 to{pt->pos.x - p.pos.x, pt->pos.y - p.pos.y};
+            float l = std::hypot(to.x, to.y);
+            if (l < 1.0f) { if (botT_ <= 0) { botT_ = 1; taps_.push_back(A_ENTER); } }
+            else { in.move = to * (1.0f / l); return in; }
+        }
+    }
     const Enemy* tgt = nullptr;
     float best = 11;
     for (const auto& e : sim_.enemies) {
@@ -276,22 +351,23 @@ SimInput Game::botInput() {
     if (tgt) {
         V2 to{tgt->pos.x - p.pos.x, tgt->pos.y - p.pos.y};
         V2 dir = to * (1.0f / std::max(best, 0.01f));
-        float want = p.cls == CL_KNIGHT ? 2.4f : 5.5f;
+        int wt = classDef(p.cls).weapon;
+        float want = wt == WT_SWORD || wt == WT_DAGGER ? 2.6f : wt == WT_SPEAR ? 3.4f : 5.5f;
         V2 strafe{-dir.y, dir.x};
         if (std::sin(frameNo_ * 0.02f) < 0) strafe = strafe * -1.0f;
         in.move = (best > want + 1 ? dir : best < want - 1 ? dir * -1.0f : V2{0, 0}) + strafe * 0.7f;
         in.aim = std::atan2(to.y, to.x);
         in.fire = true;
         in.abilityTarget = tgt->pos;
-        in.ability = p.mp >= p.maxMp() * 0.95f;
+        in.ability = p.mp >= p.maxMp() * 0.9f;
     } else {
         if (botT_ <= 0) {
             botT_ = 3;
-            V2 c = sim_.world.boss;
+            V2 c = sim_.world.kind == MAP_DUNGEON ? sim_.world.boss : sim_.world.boss;
             V2 toC{c.x - p.pos.x, c.y - p.pos.y};
             float l = std::hypot(toC.x, toC.y);
             int zone = sim_.world.zoneAt(p.pos.x, p.pos.y);
-            bool deeper = p.level >= (4 - zone) * 4 + 2;
+            bool deeper = sim_.world.kind == MAP_DUNGEON || p.level >= (4 - std::min(zone, 4)) * 4 + 2;
             float a = botRng_.range(0, 2 * PI);
             botWander_ = V2{std::cos(a), std::sin(a)} * 0.6f;
             if (deeper && l > 1) botWander_ = botWander_ + toC * (0.8f / l);
@@ -303,35 +379,24 @@ SimInput Game::botInput() {
     if (botLootT_ <= 0) {
         botLootT_ = 0.4f;
         if (Bag* b = sim_.bagAt(p.pos, 0.9f)) {
-            for (int k = 0; k < kInvSize; ++k) {
-                uint16_t it = b->items[k];
-                if (!it) continue;
-                const ItemDef& d = itemDef(it);
-                int s = slotForKind(d.kind);
-                bool want = d.kind == IK_HPPOT || d.kind == IK_MPPOT ||
-                            (s >= 0 && canEquip(p.cls, it, s) && d.tier > itemDef(p.equip[s]).tier);
-                if (want) { sim_.takeFromBag(b->id, k); break; }
-            }
+            for (int k = 0; k < kInvSize; ++k)
+                if (b->items[k] && wants(b->items[k])) { sim_.takeFromBag(b->id, k); break; }
         }
         for (int k = 0; k < kInvSize; ++k) {
             uint16_t it = p.inv[k];
             if (!it) continue;
-            int s = slotForKind(itemDef(it).kind);
-            if (s >= 0 && canEquip(p.cls, it, s) && itemDef(it).tier > itemDef(p.equip[s]).tier) sim_.useInvItem(k);
+            const ItemDef& d = itemDef(it);
+            int s2 = slotForItem(it);
+            if (d.cat == IC_STATPOT) { sim_.useInvItem(k); if (p.inv[k]) sim_.dropItem(k); }
+            else if (s2 >= 0 && canEquip(p.cls, it, s2) && (d.unique || d.tier > itemDef(p.equip[s2]).tier)) sim_.useInvItem(k);
+            else sim_.dropItem(k);
         }
     }
-    // Head for nearby bags.
     if (!tgt || best > 7) {
         for (const auto& b : sim_.bags) {
             float d = std::hypot(b.pos.x - p.pos.x, b.pos.y - p.pos.y);
             bool useful = false;
-            for (int k = 0; k < kInvSize; ++k) {
-                uint16_t it = b.items[k];
-                if (!it) continue;
-                const ItemDef& idf = itemDef(it);
-                int s = slotForKind(idf.kind);
-                useful |= idf.kind == IK_HPPOT || (s >= 0 && canEquip(p.cls, it, s) && idf.tier > itemDef(p.equip[s]).tier);
-            }
+            for (int k = 0; k < kInvSize; ++k) useful |= b.items[k] && wants(b.items[k]);
             if (useful && d < 8 && d > 0.3f) { in.move = V2{b.pos.x - p.pos.x, b.pos.y - p.pos.y} * (1.0f / d); break; }
         }
     }
@@ -346,9 +411,14 @@ void Game::doAction(int a) {
         if (ipText_.size() < 21) ipText_ += char('0' + (a - A_KEY0));
         return;
     }
-    if (a >= A_CLASS0 && a <= A_CLASS3) {
+    if (a >= A_CLASS0 && a < A_CLASS0 + CL_COUNT) {
         if (!sim_.worldReady) return;
-        sim_.spawnLocal(a - A_CLASS0);
+        int cls = a - A_CLASS0;
+        if (!account_.isUnlocked(cls)) return;
+        sim_.spawnLocal(cls);
+        deathHandled_ = false;
+        storeChar();
+        saveAccount();
         screen_ = Screen::Play;
         paused_ = invOpen_ = false;
         camTarget_ = {sim_.me().pos.x, 0, sim_.me().pos.y};
@@ -358,6 +428,25 @@ void Game::doAction(int a) {
         if (Bag* b = sim_.bagAt(sim_.me().pos, 0.9f)) sim_.takeFromBag(b->id, a - A_LOOT0);
         return;
     }
+    if (a >= A_VSLOT0 && a < A_VSLOT0 + kVaultSize) {
+        uint16_t& v = account_.vault[a - A_VSLOT0];
+        Player& p = sim_.me();
+        for (int k = 0; k < kInvSize && v; ++k)
+            if (!p.inv[k]) { p.inv[k] = v; v = 0; }
+        storeChar();
+        saveAccount();
+        return;
+    }
+    if (a >= A_VINV0 && a < A_VINV0 + kInvSize) {
+        Player& p = sim_.me();
+        uint16_t& it = p.inv[a - A_VINV0];
+        for (int k = 0; k < kVaultSize && it; ++k)
+            if (!account_.vault[k]) { account_.vault[k] = it; it = 0; }
+        storeChar();
+        saveAccount();
+        return;
+    }
+    if (a >= A_EQSLOT0 && a < A_EQSLOT0 + ES_COUNT) return;
     if (a >= A_INVSLOT0 && a < A_INVSLOT0 + 8) {
         int k = a - A_INVSLOT0;
         if (selInv_ == k) { sim_.useInvItem(k); selInv_ = -1; }
@@ -370,6 +459,11 @@ void Game::doAction(int a) {
             sim_.startHost(uint32_t(std::time(nullptr)) ^ uint32_t(frameNo_ * 2654435761u));
             meshesBuilt_ = false;
             screen_ = Screen::ClassSelect;
+            if (account_.hasChar) {
+                loadChar();
+                deathHandled_ = false;
+                screen_ = Screen::Play;
+            }
             break;
         case A_JOIN:
             screen_ = Screen::Connect;
@@ -399,17 +493,32 @@ void Game::doAction(int a) {
         case A_PAUSE: paused_ = !paused_; break;
         case A_RESUME: paused_ = false; break;
         case A_MENU:
+            storeChar();
+            saveAccount();
             sim_.shutdown();
             paused_ = invOpen_ = false;
             screen_ = Screen::Title;
             break;
-        case A_INV: invOpen_ = !invOpen_; selInv_ = -1; break;
+        case A_INV: invOpen_ = !invOpen_; vaultOpen_ = false; selInv_ = -1; break;
         case A_HPPOT: hpQueued_ = true; break;
         case A_MPPOT: mpQueued_ = true; break;
         case A_ABILITY: abilityQueued_ = true; break;
         case A_EQUIP: if (selInv_ >= 0) { sim_.useInvItem(selInv_); selInv_ = -1; } break;
         case A_DROP: if (selInv_ >= 0) { sim_.dropItem(selInv_); selInv_ = -1; } break;
-        case A_NEWHERO: screen_ = Screen::ClassSelect; invOpen_ = false; break;
+        case A_NEWHERO: screen_ = Screen::ClassSelect; invOpen_ = vaultOpen_ = false; break;
+        case A_ENTER:
+            if (Portal* pt = sim_.portalAt(sim_.me().pos, 1.2f)) {
+                storeChar();
+                saveAccount();
+                sim_.enterPortal(pt->id);
+            }
+            break;
+        case A_HUB:
+            storeChar();
+            saveAccount();
+            sim_.goHub();
+            break;
+        case A_VAULT: vaultOpen_ = !vaultOpen_; invOpen_ = false; break;
         default: break;
     }
 }
@@ -441,7 +550,14 @@ void Game::tick() {
         sim_.update(dt, SimInput{});
         if (sim_.worldReady) {
             screen_ = Screen::ClassSelect;
-            if (autoClass_ >= 0) doAction(A_CLASS0 + autoClass_);
+            if (autoClass_ >= 0) {
+                account_.unlocked |= 1u << autoClass_;
+                doAction(A_CLASS0 + autoClass_);
+            } else if (account_.hasChar) {
+                loadChar();
+                deathHandled_ = false;
+                screen_ = Screen::Play;
+            }
         } else if (connectT_ > 10) {
             sim_.shutdown();
             status_ = "НЕ УДАЛОСЬ ПОДКЛЮЧИТЬСЯ";
@@ -450,7 +566,36 @@ void Game::tick() {
         return;
     }
     if (screen_ == Screen::ClassSelect || screen_ == Screen::Play) {
-        if (sim_.worldReady && !meshesBuilt_) buildWorldMeshes();
+        if (sim_.worldReady && (!meshesBuilt_ || builtMapVersion_ != sim_.mapVersion)) {
+            buildWorldMeshes();
+            builtMapVersion_ = sim_.mapVersion;
+            vaultOpen_ = false;
+            camTarget_ = {sim_.me().pos.x, 0, sim_.me().pos.y};
+        }
+        Player& me = sim_.me();
+        if (screen_ == Screen::Play && me.active) {
+            if (me.alive) {
+                saveT_ += dt;
+                if (saveT_ > 20) {
+                    saveT_ = 0;
+                    storeChar();
+                    saveAccount();
+                }
+                for (int c = 0; c < CL_COUNT; ++c) {
+                    const ClassDef& cd = classDef(c);
+                    if (cd.unlockFrom == me.cls && me.level >= cd.unlockLevel && !account_.isUnlocked(c)) {
+                        account_.unlocked |= 1u << c;
+                        unlockMsg_ = "ОТКРЫТ НОВЫЙ КЛАСС: " + cd.name;
+                        unlockT_ = 4;
+                        saveAccount();
+                    }
+                }
+            } else if (!deathHandled_) {
+                deathHandled_ = true;
+                onDeath();
+            }
+        }
+        unlockT_ = std::max(0.0f, unlockT_ - dt);
         bool solo = sim_.role == Role::Host && !sim_.peerConnected;
         if (paused_ && solo) return;
         SimInput in;
@@ -487,6 +632,14 @@ void Game::buildWorldMeshes() {
                     uint8_t t = wd.tileAt(x, y);
                     float hgt = tileHeight(t);
                     float sh = 0.9f + 0.1f * hashf(x, y);
+                    if (t == T_WALL) {
+                        sh *= (wd.wallTint.x + wd.wallTint.y + wd.wallTint.z) / 3.0f;
+                        bool interior = true;
+                        for (int oy = -1; oy <= 1 && interior; ++oy)
+                            for (int ox = -1; ox <= 1 && interior; ++ox)
+                                if (wd.inside(x + ox, y + oy) && wd.tileAt(x + ox, y + oy) != T_WALL) interior = false;
+                        if (interior && wd.kind != MAP_REALM) sh *= 0.18f;
+                    }
                     const UvRect& uv = atlas_.tile[tileTex(t, x, y)];
                     float fx = float(x), fz = float(y);
                     quad(v, {fx, hgt, fz + 1}, {fx + 1, hgt, fz + 1}, {fx + 1, hgt, fz}, {fx, hgt, fz}, uv, sh);
@@ -612,11 +765,55 @@ void Game::renderWorld() {
                 case D_ROCK: billboard(spr, base, 1.25f, 1.25f, SP_ROCK, false, kWhite); break;
                 case D_BUSH: billboard(spr, base, 1.0f, 1.0f, SP_BUSH, false, kWhite); break;
                 case D_FLOWER: billboard(spr, base, 0.8f, 0.8f, SP_FLOWER, false, kWhite); break;
+                case D_TORCH:
+                    billboard(spr, base, 0.9f, 0.9f, SP_TORCH, false, kWhite);
+                    glow.push_back({V3{fx, 0.45f, fz} + fwd3 * 0.3f, V4{1, 0.6f, 0.2f, 0.35f + 0.1f * std::sin(frameNo_ * 0.2f + x)}, 0.9f});
+                    break;
+                case D_BONES: billboard(spr, base, 0.9f, 0.9f, SP_BONES, false, kWhite); break;
+                case D_FOUNTAIN: billboard(spr, base - fwd3 * 0.3f, 2.4f, 2.4f, SP_FOUNTAIN, false, kWhite); break;
+                case D_CHEST: billboard(spr, base, 1.4f, 1.4f, SP_CHEST, false, kWhite); break;
                 default: break;
             }
             if (d == D_TREE || d == D_PINE)
                 shadows.push_back({V3{fx, 0.01f, fz}, V4{0, 0, 0, 0.3f}, 0.9f});
         }
+    for (const auto& pt : sim_.portals) {
+        float pulse = 1.0f + 0.06f * std::sin(frameNo_ * 0.12f + pt.id);
+        SpriteId ps = pt.kind == MAP_DUNGEON ? SP_PORTAL2 : SP_PORTAL;
+        V3 base = V3{pt.pos.x, layer(pt.pos.x, pt.pos.y), pt.pos.y} - fwd3 * 0.7f;
+        billboard(spr, base, 1.6f * pulse, 1.6f * pulse, ps, false, kWhite);
+        V4 gc = pt.kind == MAP_DUNGEON ? V4{1, 0.5f, 0.2f, 0.4f} : V4{0.7f, 0.3f, 1, 0.4f};
+        glow.push_back({V3{pt.pos.x, 0.4f, pt.pos.y}, gc, 1.6f});
+    }
+    for (const auto& z : sim_.zones) {
+        V3 base = V3{z.pos.x, layer(z.pos.x, z.pos.y), z.pos.y} - fwd3 * 0.4f;
+        switch (z.kind) {
+            case ZK_TRAP: billboard(spr, base, 0.9f, 0.9f, SP_I_TRAP, false, kWhite); break;
+            case ZK_BOMB: billboard(spr, base, 0.9f, 0.9f, SP_I_BOMB, false, V4{1.5f, 1.2f, 1.2f, 1}); break;
+            case ZK_TURRET: billboard(spr, base, 1.2f, 1.2f, SP_TURRET, false, kWhite); break;
+            case ZK_BANNER:
+                billboard(spr, base - fwd3 * 0.2f, 1.4f, 1.4f, SP_I_BANNER, false, kWhite);
+                for (int i = 0; i < 24; ++i) {
+                    float a = i * 2 * PI / 24 + frameNo_ * 0.01f;
+                    glow.push_back({V3{z.pos.x + std::cos(a) * z.r, 0.42f, z.pos.y + std::sin(a) * z.r}, V4{1, 0.9f, 0.4f, 0.4f}, 0.2f});
+                }
+                break;
+            case ZK_POISON:
+                for (int i = 0; i < 14; ++i) {
+                    float a = i * 2.4f + z.t * 0.6f, rr = z.r * (0.3f + 0.7f * float((i * 37) % 10) / 10.0f);
+                    glow.push_back({V3{z.pos.x + std::cos(a) * rr, 0.42f, z.pos.y + std::sin(a) * rr}, V4{0.4f, 1, 0.3f, 0.35f}, 0.9f});
+                }
+                break;
+            case ZK_SPIRITS:
+                for (int k = 0; k < 3; ++k) {
+                    float a = z.t * 3.0f + k * 2 * PI / 3;
+                    V2 o = z.pos + V2{std::cos(a), std::sin(a)} * z.r;
+                    billboard(spr, V3{o.x, 0.35f, o.y} - fwd3 * 0.3f, 0.8f, 0.8f, SP_SPIRIT, false, kWhite);
+                    glow.push_back({V3{o.x, 0.42f, o.y}, V4{0.5f, 0.9f, 1, 0.4f}, 0.7f});
+                }
+                break;
+        }
+    }
     for (const auto& b : sim_.bags) {
         SpriteId s = b.tier == 2 ? SP_BAG_WHITE : b.tier == 1 ? SP_BAG_PURPLE : SP_BAG_BROWN;
         float bob = std::sin(frameNo_ * 0.08f + b.id) * 0.05f;
@@ -642,6 +839,9 @@ void Game::renderWorld() {
         V2 ad{std::cos(pl.aim), std::sin(pl.aim)};
         bool flip = ad.x * camRight_.x + ad.y * camRight_.z < 0;
         V4 col = pl.hurt > 0 ? V4{2.5f, 0.6f, 0.6f, 1} : kWhite;
+        bool invis = i == sim_.local ? pl.invisT > 0 : pl.invis;
+        if (invis) col = V4{0.35f, 0.35f, 0.45f, 1};
+        if (pl.invulnT > 0) col = V4{0.7f, 1.3f, 1.6f, 1};
         float bob = pl.moving ? std::fabs(std::sin(pl.animT * 10)) * 0.06f : 0.0f;
         V3 base = V3{pl.pos.x, layer(pl.pos.x, pl.pos.y) + 0.01f, pl.pos.y} - fwd3 * (0.4f - bob);
         billboard(spr, base, 1.25f, 1.25f, SpriteId(c.sprite + frame), flip, col);
@@ -691,11 +891,25 @@ void Game::icon(float x, float y, float s, SpriteId sp, V4 tint) {
 
 void Game::slot(float x, float y, float s, uint16_t item, int action, bool selected) {
     r_.rect(x, y, s, s, selected ? V4{0.5f, 0.4f, 0.1f, 0.95f} : V4{0.12f, 0.12f, 0.18f, 0.92f});
-    r_.rect(x, y, s, 2, V4{0.35f, 0.35f, 0.5f, 1});
     if (item) {
         const ItemDef& d = itemDef(item);
-        icon(x + s * 0.08f, y + s * 0.08f, s * 0.84f, d.icon);
-        if (d.kind < IK_HPPOT) r_.text(x + s - 3, y + s - s * 0.24f, s * 0.18f, "T" + std::to_string(d.tier), kGold, Align::Right);
+        V4 tc = tierColor(d.tier, d.unique);
+        bool gear = d.cat >= IC_WEAPON && d.cat <= IC_RING;
+        if (gear) {
+            r_.rect(x, y, s, 3, tc);
+            r_.rect(x, y + s - 3, s, 3, tc);
+        }
+        V4 tint{1, 1, 1, 1};
+        if (d.cat == IC_STATPOT) {
+            static const V4 st[8] = {{1, 0.4f, 0.4f, 1}, {0.4f, 0.6f, 1, 1}, {1, 0.6f, 0.3f, 1}, {0.7f, 0.7f, 0.8f, 1},
+                                     {0.4f, 1, 0.5f, 1}, {1, 1, 0.4f, 1},    {1, 0.5f, 0.8f, 1}, {0.6f, 0.9f, 1, 1}};
+            tint = st[d.sub & 7];
+        }
+        icon(x + s * 0.08f, y + s * 0.08f, s * 0.84f, d.icon, tint);
+        if (d.unique) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "*", kGold, Align::Right);
+        else if (gear) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "T" + std::to_string(d.tier), tc, Align::Right);
+    } else {
+        r_.rect(x, y, s, 2, V4{0.35f, 0.35f, 0.5f, 1});
     }
     if (action) ui_.push_back({x, y, s, s, action});
 }
@@ -724,11 +938,10 @@ void Game::renderTitle() {
     }
     shadowText(w * 0.5f, h * 0.08f, h * 0.12f, "REALM MOBILE", kGold, Align::Center);
     shadowText(w * 0.5f, h * 0.08f + h * 0.15f, h * 0.03f, "КООПЕРАТИВНЫЙ ПИКСЕЛЬНЫЙ ШУТЕР", kGray, Align::Center);
-    const SpriteId heroes[4] = {SP_MAGE, SP_ARCHER, SP_KNIGHT, SP_PRIEST};
-    float hs = h * 0.13f;
-    for (int i = 0; i < 4; ++i) {
+    float hs = h * 0.1f;
+    for (int i = 0; i < 8; ++i) {
         int f = (frameNo_ / 12 + i) % 2;
-        icon(w * 0.5f + (i - 2) * hs * 1.2f + hs * 0.1f, h * 0.31f, hs, SpriteId(heroes[i] + 1 + f));
+        icon(w * 0.5f + (i - 4) * hs * 1.15f + hs * 0.07f, h * 0.32f, hs, SpriteId(classDef(i * 2).sprite + 1 + f));
     }
     const char* items[3] = {"ИГРАТЬ", "ИГРАТЬ С ДРУГОМ", "ВЫХОД"};
     const int acts[3] = {A_PLAY, A_JOIN, A_QUIT};
@@ -742,45 +955,58 @@ void Game::renderTitle() {
 void Game::renderClassSelect() {
     float w = float(r_.width()), h = float(r_.height());
     r_.begin2D();
-    r_.rect(0, 0, w, h, V4{0.02f, 0.02f, 0.06f, 0.75f});
-    shadowText(w * 0.5f, h * 0.05f, h * 0.055f, "ВЫБЕРИ ГЕРОЯ", kGold, Align::Center);
-    float cw = w * 0.21f, ch = h * 0.56f, gap = w * 0.02f;
-    float x0 = w * 0.5f - (cw * 4 + gap * 3) * 0.5f;
-    const char* weapons[4] = {"ПОСОХ, ДВА ЗАРЯДА", "ЛУК, СТРЕЛЫ НАСКВОЗЬ", "МЕЧ, БЛИЖНИЙ БОЙ", "ЖЕЗЛ, БЫСТРЫЕ ЗАРЯДЫ"};
+    r_.rect(0, 0, w, h, V4{0.02f, 0.02f, 0.06f, 0.8f});
+    shadowText(w * 0.5f, h * 0.03f, h * 0.05f, "ВЫБЕРИ ГЕРОЯ", kGold, Align::Center);
+    r_.text(w * 0.97f, h * 0.04f, h * 0.024f, "СЛАВА: " + std::to_string(account_.fame), kGold, Align::Right);
+    int cols = 8;
+    float gap = w * 0.008f;
+    float cw = (w * 0.96f - gap * (cols - 1)) / cols, ch = h * 0.32f;
+    float x0 = w * 0.02f, y0 = h * 0.11f;
     for (int c = 0; c < CL_COUNT; ++c) {
         const ClassDef& d = classDef(c);
-        float x = x0 + c * (cw + gap), y = h * 0.15f;
-        r_.rect(x, y, cw, ch, kPanel);
-        r_.rect(x, y, cw, 3, kGold);
-        float s = std::min(cw * 0.6f, h * 0.2f);
-        int f = (frameNo_ / 10) % 2;
-        icon(x + cw * 0.5f - s * 0.5f, y + h * 0.03f, s, SpriteId(d.sprite + (f ? 1 : 2)));
-        float ty = y + h * 0.26f, px = h * 0.026f;
-        r_.text(x + cw * 0.5f, ty, h * 0.04f, d.name, kGold, Align::Center);
-        r_.text(x + cw * 0.5f, ty + h * 0.06f, px * 0.85f, weapons[c], kGray, Align::Center);
-        r_.text(x + cw * 0.5f, ty + h * 0.1f, px * 0.85f, "УМЕНИЕ: " + d.abilityName, kWhite, Align::Center);
-        r_.text(x + cw * 0.5f, ty + h * 0.15f, px, "ЗДОРОВЬЕ " + std::to_string(d.base.hp), V4{1, 0.5f, 0.5f, 1}, Align::Center);
-        r_.text(x + cw * 0.5f, ty + h * 0.19f, px, "МАГИЯ " + std::to_string(d.base.mp), V4{0.5f, 0.7f, 1, 1}, Align::Center);
-        r_.text(x + cw * 0.5f, ty + h * 0.23f, px, "ЗАЩИТА " + std::to_string(d.base.def), kGray, Align::Center);
-        ui_.push_back({x, y, cw, ch, A_CLASS0 + c});
+        bool open = account_.isUnlocked(c);
+        float x = x0 + (c % cols) * (cw + gap), y = y0 + (c / cols) * (ch + gap * 2);
+        r_.rect(x, y, cw, ch, open ? kPanel : V4{0.03f, 0.03f, 0.05f, 0.85f});
+        r_.rect(x, y, cw, 3, open ? kGold : V4{0.3f, 0.3f, 0.35f, 1});
+        float s = std::min(cw * 0.62f, ch * 0.45f);
+        int f = (frameNo_ / 10 + c) % 2;
+        icon(x + cw * 0.5f - s * 0.5f, y + ch * 0.05f, s, SpriteId(d.sprite + (f ? 1 : 2)),
+             open ? V4{1, 1, 1, 1} : V4{0.15f, 0.15f, 0.18f, 1});
+        float px = std::min(h * 0.024f, cw / 11.0f);
+        r_.text(x + cw * 0.5f, y + ch * 0.56f, px * 1.2f, d.name, open ? kGold : kGray, Align::Center);
+        if (open) {
+            r_.text(x + cw * 0.5f, y + ch * 0.68f, px * 0.75f, d.abilityName, kWhite, Align::Center);
+            r_.text(x + cw * 0.5f, y + ch * 0.78f, px * 0.75f,
+                    std::string(weaponDef(d.weapon).noun) + " / " + (d.armor == AT_ROBE ? "РЯСА" : d.armor == AT_LEATHER ? "КОЖА" : "ЛАТЫ"),
+                    kGray, Align::Center);
+            if (account_.bestLevel[c] > 0)
+                r_.text(x + cw * 0.5f, y + ch * 0.88f, px * 0.7f, "РЕКОРД " + std::to_string(account_.bestLevel[c]) + " УР.",
+                        V4{0.6f, 0.8f, 0.6f, 1}, Align::Center);
+            ui_.push_back({x, y, cw, ch, A_CLASS0 + c});
+        } else {
+            r_.text(x + cw * 0.5f, y + ch * 0.7f, px * 0.75f, "ОТКРОЙ:", kGray, Align::Center);
+            r_.text(x + cw * 0.5f, y + ch * 0.8f, px * 0.75f,
+                    classDef(d.unlockFrom).name + " " + std::to_string(d.unlockLevel) + " УР.", V4{1, 0.6f, 0.4f, 1},
+                    Align::Center);
+        }
     }
-    float iy = h * 0.75f, px = h * 0.026f;
+    float iy = h * 0.82f, px = h * 0.024f;
     if (sim_.role == Role::Host) {
         std::string line;
         for (const auto& ip : sim_.hostIps) {
             if (!line.empty()) line += "   ";
             line += ip + (isTailscale(ip) ? " (TAILSCALE)" : "");
         }
-        if (!sim_.listening) line = "СЕТЬ НЕДОСТУПНА, ИГРА ТОЛЬКО ОДНОМУ";
+        if (!sim_.listening) line = "СЕТЬ НЕДОСТУПНА";
         r_.text(w * 0.5f, iy, px, "АДРЕС ДЛЯ ДРУГА: " + (line.empty() ? std::string("НЕТ СЕТИ") : line), kWhite, Align::Center);
-        r_.text(w * 0.5f, iy + px * 1.8f, px * 0.9f,
+        r_.text(w * 0.5f, iy + px * 1.7f, px * 0.9f,
                 sim_.peerConnected ? "НАПАРНИК ПОДКЛЮЧЕН" : "НАПАРНИК МОЖЕТ ПОДКЛЮЧИТЬСЯ В ЛЮБОЙ МОМЕНТ",
                 sim_.peerConnected ? V4{0.5f, 1, 0.6f, 1} : kGray, Align::Center);
     } else {
         r_.text(w * 0.5f, iy, px, "ПОДКЛЮЧЕНО К " + ipText_, V4{0.5f, 1, 0.6f, 1}, Align::Center);
     }
-    float bh = h * 0.08f;
-    button(w * 0.03f, h * 0.88f, w * 0.18f, bh, "НАЗАД", A_BACK, false, bh * 0.4f);
+    float bh = h * 0.07f;
+    button(w * 0.02f, h * 0.91f, w * 0.15f, bh, "НАЗАД", A_BACK, false, bh * 0.4f);
     r_.end2D();
 }
 
@@ -827,9 +1053,9 @@ void Game::renderInventory() {
     Player& p = sim_.me();
     float w = float(r_.width()), h = float(r_.height());
     float s = h * 0.1f, g = s * 0.12f;
-    float pw = 4 * s + 3 * g + 2 * g, ph = h * 0.62f;
-    float x0 = w * 0.5f - pw * 0.5f, y0 = h * 0.14f;
-    r_.rect(x0 - h * 0.02f, y0 - h * 0.02f, pw + h * 0.04f + w * 0.2f, ph, kPanel);
+    float pw = 4 * s + 3 * g + 2 * g, ph = h * 0.66f;
+    float x0 = w * 0.5f - (pw + w * 0.24f) * 0.5f, y0 = h * 0.13f;
+    r_.rect(x0 - h * 0.02f, y0 - h * 0.02f, pw + h * 0.04f + w * 0.24f, ph, kPanel);
     r_.text(x0, y0, h * 0.03f, "СНАРЯЖЕНИЕ", kGold);
     for (int k = 0; k < ES_COUNT; ++k) slot(x0 + k * (s + g), y0 + h * 0.045f, s, p.equip[k], A_EQSLOT0 + k, false);
     r_.text(x0, y0 + h * 0.045f + s + h * 0.02f, h * 0.03f, "СУМКА", kGold);
@@ -837,36 +1063,95 @@ void Game::renderInventory() {
     for (int k = 0; k < kInvSize; ++k)
         slot(x0 + (k % 4) * (s + g), iy + (k / 4) * (s + g), s, p.inv[k], A_INVSLOT0 + k, k == selInv_);
     float ix = x0 + pw + h * 0.01f, ty = y0;
-    float px = h * 0.024f;
+    float px = h * 0.022f;
+    auto line = [&](const std::string& t, V4 c) {
+        r_.text(ix, ty, px * 0.9f, t, c);
+        ty += px * 1.55f;
+    };
     if (selInv_ >= 0 && p.inv[selInv_]) {
         const ItemDef& d = itemDef(p.inv[selInv_]);
-        r_.text(ix, ty, px, d.name, kGold);
+        r_.text(ix, ty, px, d.name, tierColor(d.tier, d.unique));
         ty += px * 1.8f;
-        r_.text(ix, ty, px * 0.9f, "УРОВЕНЬ ПРЕДМЕТА " + std::to_string(d.tier), kGray);
-        ty += px * 1.6f;
-        if (d.dmgMax) { r_.text(ix, ty, px * 0.9f, "УРОН " + std::to_string(d.dmgMin) + "-" + std::to_string(d.dmgMax), kWhite); ty += px * 1.6f; }
-        if (d.power) { r_.text(ix, ty, px * 0.9f, "СИЛА " + std::to_string(d.power) + "  МАНА " + std::to_string(d.mpCost), kWhite); ty += px * 1.6f; }
-        if (d.bonus.def) { r_.text(ix, ty, px * 0.9f, "ЗАЩИТА +" + std::to_string(d.bonus.def), kWhite); ty += px * 1.6f; }
-        if (d.bonus.hp) { r_.text(ix, ty, px * 0.9f, "ЗДОРОВЬЕ +" + std::to_string(d.bonus.hp), kWhite); ty += px * 1.6f; }
-        if (d.bonus.mp) { r_.text(ix, ty, px * 0.9f, "МАГИЯ +" + std::to_string(d.bonus.mp), kWhite); ty += px * 1.6f; }
-        if (d.bonus.att) { r_.text(ix, ty, px * 0.9f, "АТАКА +" + std::to_string(d.bonus.att), kWhite); ty += px * 1.6f; }
-        if (d.bonus.dex) { r_.text(ix, ty, px * 0.9f, "ЛОВКОСТЬ +" + std::to_string(d.bonus.dex), kWhite); ty += px * 1.6f; }
-        if (d.bonus.wis) { r_.text(ix, ty, px * 0.9f, "МУДРОСТЬ +" + std::to_string(d.bonus.wis), kWhite); ty += px * 1.6f; }
-        int sl = slotForKind(d.kind);
-        bool ok = sl >= 0 && canEquip(p.cls, p.inv[selInv_], sl);
-        if (!ok) { r_.text(ix, ty, px * 0.9f, "НЕ ДЛЯ ТВОЕГО КЛАССА", V4{1, 0.5f, 0.4f, 1}); ty += px * 1.6f; }
+        if (d.unique) line("ОСОБЫЙ ПРЕДМЕТ", kGold);
+        else if (d.cat <= IC_RING && d.cat != IC_NONE) line("УРОВЕНЬ T" + std::to_string(d.tier), kGray);
+        if (d.dmgMax) line("УРОН " + std::to_string(d.dmgMin) + "-" + std::to_string(d.dmgMax), kWhite);
+        if (d.shots > 1) line("ВЫСТРЕЛОВ: " + std::to_string(d.shots), kWhite);
+        if (d.cat == IC_ABILITY) line("СИЛА " + std::to_string(d.power) + "  МАНА " + std::to_string(d.mpCost), kWhite);
+        for (int k = 0; k < ST_COUNT; ++k)
+            if (d.bonus.get(k)) line(std::string(statName(k)) + " +" + std::to_string(d.bonus.get(k)), kWhite);
+        if (!d.note.empty()) line(d.note, V4{0.8f, 0.8f, 0.6f, 1});
         float bh = h * 0.07f;
-        if (ok) button(ix, y0 + ph - bh * 2.4f - h * 0.02f, w * 0.18f, bh, "НАДЕТЬ", A_EQUIP, true, bh * 0.4f);
-        button(ix, y0 + ph - bh * 1.2f - h * 0.02f, w * 0.18f, bh, "ВЫБРОСИТЬ", A_DROP, false, bh * 0.4f);
+        if (d.cat == IC_STATPOT) {
+            int st = d.sub;
+            bool maxed = p.stats.get(st) >= classDef(p.cls).maxStats.get(st);
+            line(maxed ? "УЖЕ НА МАКСИМУМЕ" : "МОЖНО ВЫПИТЬ", maxed ? V4{1, 0.6f, 0.3f, 1} : V4{0.5f, 1, 0.5f, 1});
+            if (!maxed) button(ix, y0 + ph - bh * 2.4f - h * 0.02f, w * 0.2f, bh, "ВЫПИТЬ", A_EQUIP, true, bh * 0.4f);
+        } else {
+            int sl = slotForItem(p.inv[selInv_]);
+            bool ok = sl >= 0 && canEquip(p.cls, p.inv[selInv_], sl);
+            if (!ok) line("НЕ ДЛЯ ТВОЕГО КЛАССА", V4{1, 0.5f, 0.4f, 1});
+            if (ok) button(ix, y0 + ph - bh * 2.4f - h * 0.02f, w * 0.2f, bh, "НАДЕТЬ", A_EQUIP, true, bh * 0.4f);
+        }
+        button(ix, y0 + ph - bh * 1.2f - h * 0.02f, w * 0.2f, bh, "ВЫБРОСИТЬ", A_DROP, false, bh * 0.4f);
     } else {
         Stats st = p.total();
-        const char* names[6] = {"АТАКА", "ЗАЩИТА", "СКОРОСТЬ", "ЛОВКОСТЬ", "ЖИВУЧЕСТЬ", "МУДРОСТЬ"};
-        int vals[6] = {st.att, st.def, st.spd, st.dex, st.vit, st.wis};
+        const ClassDef& c = classDef(p.cls);
         r_.text(ix, ty, px, "ХАРАКТЕРИСТИКИ", kGold);
-        for (int k = 0; k < 6; ++k)
-            r_.text(ix, ty + px * 1.8f * (k + 1), px * 0.9f, std::string(names[k]) + " " + std::to_string(vals[k]), kWhite);
-        r_.text(ix, ty + px * 1.8f * 8, px * 0.8f, "НАЖМИ НА ПРЕДМЕТ В СУМКЕ", kGray);
+        ty += px * 1.8f;
+        int maxed = 0;
+        for (int k = 0; k < ST_COUNT; ++k) {
+            bool m = p.stats.get(k) >= c.maxStats.get(k);
+            maxed += m;
+            line(std::string(statName(k)) + " " + std::to_string(st.get(k)) + (m ? "  МАКС" : ""),
+                 m ? kGold : kWhite);
+        }
+        line("МАКСИМУМ: " + std::to_string(maxed) + "/8", kGold);
+        line("УБИТО: " + std::to_string(p.kills) + "  БОССОВ: " + std::to_string(p.bossKills), kGray);
+        line("ПОДЗЕМЕЛИЙ: " + std::to_string(p.dungeons), kGray);
     }
+}
+
+void Game::renderVault() {
+    Player& p = sim_.me();
+    float w = float(r_.width()), h = float(r_.height());
+    float s = h * 0.085f, g = s * 0.12f;
+    int cols = 8;
+    float pw = cols * s + (cols - 1) * g;
+    float x0 = w * 0.5f - pw * 0.5f, y0 = h * 0.12f;
+    r_.rect(x0 - h * 0.02f, y0 - h * 0.02f, pw + h * 0.04f, h * 0.68f, kPanel);
+    r_.text(x0, y0, h * 0.03f, "ХРАНИЛИЩЕ: ВЕЩИ ПЕРЕЖИВАЮТ СМЕРТЬ ГЕРОЯ", kGold);
+    for (int k = 0; k < kVaultSize; ++k)
+        slot(x0 + (k % cols) * (s + g), y0 + h * 0.05f + (k / cols) * (s + g), s, account_.vault[k], A_VSLOT0 + k, false);
+    float iy = y0 + h * 0.05f + 3 * (s + g) + h * 0.03f;
+    r_.text(x0, iy, h * 0.03f, "СУМКА ГЕРОЯ (НАЖМИ, ЧТОБЫ ПЕРЕЛОЖИТЬ)", kGold);
+    for (int k = 0; k < kInvSize; ++k) slot(x0 + k * (s + g), iy + h * 0.045f, s, p.inv[k], A_VINV0 + k, false);
+    float bh = h * 0.07f;
+    button(w * 0.5f - w * 0.1f, iy + h * 0.045f + s + h * 0.03f, w * 0.2f, bh, "ЗАКРЫТЬ", A_VAULT, false, bh * 0.4f);
+}
+
+void Game::renderQuest() {
+    V2 at;
+    std::string name;
+    if (!sim_.questTarget(at, name)) return;
+    float w = float(r_.width()), h = float(r_.height());
+    float sx, sy;
+    if (!worldToScreen(V3{at.x, 0.3f, at.y}, sx, sy)) return;
+    float m = h * 0.06f;
+    bool onScreen = sx > m && sx < w - m && sy > m && sy < h - m;
+    if (onScreen) return;
+    float cx = w * 0.5f, cy = h * 0.5f;
+    float dx = sx - cx, dy = sy - cy;
+    // Keep the marker inside a frame that clears the HUD panels.
+    float hw = w * 0.3f, hh = h * 0.3f;
+    float k = std::min(hw / std::max(1e-3f, std::fabs(dx)), hh / std::max(1e-3f, std::fabs(dy)));
+    float ax = cx + dx * k, ay = cy + dy * k;
+    float pulse = 0.7f + 0.3f * std::sin(frameNo_ * 0.15f);
+    r_.disc(ax, ay, h * 0.022f, V4{0.95f, 0.3f, 0.15f, pulse});
+    float l = std::hypot(dx, dy);
+    r_.disc(ax - dx / l * h * 0.03f, ay - dy / l * h * 0.03f, h * 0.012f, V4{0.95f, 0.3f, 0.15f, pulse * 0.7f});
+    float d = std::hypot(at.x - sim_.me().pos.x, at.y - sim_.me().pos.y);
+    float tx = clampf(ax, w * 0.12f, w * 0.88f), ty = ay + (ay < cy ? h * 0.03f : -h * 0.05f);
+    shadowText(tx, ty, h * 0.018f, name + " " + std::to_string(int(d)), V4{1, 0.6f, 0.4f, 1}, Align::Center);
 }
 
 void Game::renderTouch() {
@@ -1000,15 +1285,39 @@ void Game::renderHud() {
         const Enemy& b = sim_.enemies[bi];
         if (std::hypot(b.pos.x - p.pos.x, b.pos.y - p.pos.y) < 18) {
             float bw2 = w * 0.36f;
-            shadowText(w * 0.5f, h * 0.1f, px, enemyDefs()[EN_BOSS].name, V4{1, 0.5f, 0.3f, 1}, Align::Center);
+            shadowText(w * 0.5f, h * 0.1f, px, enemyDefs()[b.type].name, V4{1, 0.5f, 0.3f, 1}, Align::Center);
             bar(w * 0.5f - bw2 * 0.5f, h * 0.1f + px * 1.4f, bw2, h * 0.022f, b.hpFrac, V4{0.9f, 0.4f, 0.1f, 1}, "");
         }
     }
 
+    if (sim_.announceT > 0) {
+        float a = std::min(1.0f, sim_.announceT);
+        shadowText(w * 0.5f, h * 0.2f, h * 0.035f, sim_.announce, V4{1, 0.85f, 0.4f, a}, Align::Center);
+    }
+    if (unlockT_ > 0)
+        shadowText(w * 0.5f, h * 0.26f, h * 0.032f, unlockMsg_, V4{0.5f, 1, 0.6f, std::min(1.0f, unlockT_)}, Align::Center);
+    shadowText(w * 0.015f, h * 0.215f, px * 0.75f, sim_.mapName(), kGray);
+
     if (p.alive && !paused_) {
-        if (invOpen_) renderInventory();
+        renderQuest();
+        if (vaultOpen_) renderVault();
+        else if (invOpen_) renderInventory();
         else renderLoot();
         renderTouch();
+        float abw = w * 0.17f, abh = h * 0.07f;
+        if (!vaultOpen_ && !invOpen_) {
+            if (Portal* pt = sim_.portalAt(p.pos, 1.2f)) {
+                std::string dest = pt->kind == MAP_DUNGEON ? dungeons()[pt->dungeon].name
+                                   : pt->kind == MAP_HUB   ? std::string("ГОРОД")
+                                                           : std::string("ОСТРОВ");
+                button(w * 0.5f - abw * 0.75f, h * 0.62f, abw * 1.5f, abh, "ВОЙТИ: " + dest, A_ENTER, true, abh * 0.36f);
+            } else if (sim_.world.kind == MAP_HUB &&
+                       std::hypot(p.pos.x - sim_.world.chest.x, p.pos.y - sim_.world.chest.y) < 1.8f) {
+                button(w * 0.5f - abw * 0.5f, h * 0.62f, abw, abh, "ХРАНИЛИЩЕ", A_VAULT, true, abh * 0.38f);
+            }
+        }
+        if (sim_.world.kind != MAP_HUB)
+            button(w * 0.635f, h * 0.025f, w * 0.1f, h * 0.06f, touchUi_ ? "В ГОРОД" : "ГОРОД (H)", A_HUB, false, h * 0.022f);
         if (!touchUi_) {
             float bh2 = h * 0.06f;
             button(w * 0.015f, h * 0.93f - bh2, w * 0.12f, bh2, "СУМКА (I)", A_INV, invOpen_, bh2 * 0.38f);
@@ -1022,9 +1331,11 @@ void Game::renderHud() {
         if (!sim_.lastKiller.empty())
             shadowText(w * 0.5f, h * 0.43f, h * 0.032f, "УБИЙЦА: " + sim_.lastKiller, kWhite, Align::Center);
         shadowText(w * 0.5f, h * 0.49f, h * 0.032f, c.name + ", УРОВЕНЬ " + std::to_string(p.level), kGray, Align::Center);
+        shadowText(w * 0.5f, h * 0.54f, h * 0.032f,
+                   "СЛАВА +" + std::to_string(deathFame_) + "   ВСЕГО: " + std::to_string(account_.fame), kGold, Align::Center);
         float bw2 = w * 0.3f, bh2 = h * 0.09f;
-        button(w * 0.5f - bw2 * 0.5f, h * 0.6f, bw2, bh2, "НОВЫЙ ГЕРОЙ", A_NEWHERO, true, bh2 * 0.4f);
-        button(w * 0.5f - bw2 * 0.5f, h * 0.6f + bh2 * 1.25f, bw2, bh2, "В ГЛАВНОЕ МЕНЮ", A_MENU, false, bh2 * 0.4f);
+        button(w * 0.5f - bw2 * 0.5f, h * 0.62f, bw2, bh2, "НОВЫЙ ГЕРОЙ", A_NEWHERO, true, bh2 * 0.4f);
+        button(w * 0.5f - bw2 * 0.5f, h * 0.62f + bh2 * 1.25f, bw2, bh2, "В ГЛАВНОЕ МЕНЮ", A_MENU, false, bh2 * 0.4f);
     }
     if (paused_) {
         r_.rect(0, 0, w, h, V4{0, 0, 0, 0.6f});
@@ -1039,7 +1350,7 @@ void Game::renderHud() {
         }
         if (!touchUi_)
             r_.text(w * 0.5f, h * 0.8f, px * 0.85f,
-                    "WASD - ХОДЬБА, МЫШЬ - ПРИЦЕЛ И ОГОНЬ, ПРОБЕЛ - УМЕНИЕ, 1/2 - ЗЕЛЬЯ, Q/E - ПОВОРОТ, I - СУМКА",
+                    "WASD - ХОДЬБА, МЫШЬ - ОГОНЬ, ПРОБЕЛ - УМЕНИЕ, 1/2 - ЗЕЛЬЯ, Q/E - ПОВОРОТ, I - СУМКА, F - ВОЙТИ, H - ГОРОД",
                     kGray, Align::Center);
     }
     r_.end2D();

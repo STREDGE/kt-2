@@ -6,3 +6,5 @@ android/build/
 android/local.properties
 *.ppm
 last_ip.txt
+account.txt
+account.txt.tmp

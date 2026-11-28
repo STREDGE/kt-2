@@ -31,11 +31,113 @@ float fbm(float x, float y, uint32_t s) {
 
 }  // namespace
 
-void World::generate(uint32_t s) {
+void World::generate(MapKind k, int dg, uint32_t s) {
+    kind = k;
+    dungeon = dg;
     seed = s;
-    tile.assign(n * n, T_DEEP);
+    rooms.clear();
+    wallTint = {1, 1, 1, 1};
+    n = k == MAP_REALM ? 160 : k == MAP_HUB ? 40 : 76;
+    tile.assign(n * n, k == MAP_REALM ? T_DEEP : T_WALL);
     deco.assign(n * n, D_NONE);
     zone.assign(n * n, 0);
+    if (k == MAP_HUB) genHub();
+    else if (k == MAP_DUNGEON) genDungeon();
+    else genRealm();
+}
+
+void World::genHub() {
+    int c = n / 2;
+    for (int y = 4; y < n - 4; ++y)
+        for (int x = 4; x < n - 4; ++x) {
+            float d = std::max(std::abs(x - c + 0.5f), std::abs(y - c + 0.5f));
+            if (d < 13) tile[idx(x, y)] = T_COBBLE;
+        }
+    // Inner garden with a fountain.
+    for (int y = c - 3; y < c + 3; ++y)
+        for (int x = c - 3; x < c + 3; ++x) tile[idx(x, y)] = T_GRASS;
+    deco[idx(c, c)] = D_FOUNTAIN;
+    deco[idx(c - 3, c - 3)] = D_FLOWER;
+    deco[idx(c + 2, c - 3)] = D_FLOWER;
+    deco[idx(c - 3, c + 2)] = D_BUSH;
+    deco[idx(c + 2, c + 2)] = D_BUSH;
+    for (int i = -10; i <= 10; i += 5) {
+        deco[idx(c + i, c - 12)] = D_TORCH;
+        deco[idx(c + i, c + 11)] = D_TORCH;
+        deco[idx(c - 12, c + i)] = D_TORCH;
+        deco[idx(c + 11, c + i)] = D_TORCH;
+    }
+    chest = {c - 7.5f, c + 0.5f};
+    deco[idx(c - 8, c)] = D_CHEST;
+    hubPortal = {c + 6.5f, c - 7.5f};
+    spawn = {c + 0.5f, c + 7.5f};
+    boss = spawn;
+    wallTint = {0.6f, 0.55f, 0.5f, 1};
+}
+
+void World::genDungeon() {
+    Rng rng(seed * 13u + 7u);
+    int roomsN = 8;
+    std::vector<int> rx, ry, rw, rh;
+    int x = 8, y = n / 2;
+    for (int r = 0; r < roomsN; ++r) {
+        bool last = r == roomsN - 1;
+        int w = last ? 15 : rng.irange(7, 11), h = last ? 15 : rng.irange(7, 11);
+        if (r > 0) {
+            int dir = rng.irange(0, 2);
+            int nx = x + (dir == 0 ? 0 : rw.back() / 2 + w / 2 + rng.irange(4, 7));
+            int ny = y + (dir == 0 ? 1 : dir == 1 ? -1 : 1) * (rh.back() / 2 + h / 2 + rng.irange(4, 7));
+            if (dir != 0) ny = y + rng.irange(-6, 6);
+            else nx = x + rw.back() / 2 + w / 2 + rng.irange(4, 7);
+            nx = std::max(w / 2 + 2, std::min(n - w / 2 - 3, nx));
+            ny = std::max(h / 2 + 2, std::min(n - h / 2 - 3, ny));
+            // Corridor from the previous room centre.
+            int cx = x, cy = y;
+            while (cx != nx) {
+                for (int k = -1; k <= 1; ++k) tile[idx(cx, cy + k)] = T_DIRT;
+                cx += nx > cx ? 1 : -1;
+            }
+            while (cy != ny) {
+                for (int k = -1; k <= 1; ++k) tile[idx(cx + k, cy)] = T_DIRT;
+                cy += ny > cy ? 1 : -1;
+            }
+            x = nx;
+            y = ny;
+        }
+        rx.push_back(x); ry.push_back(y); rw.push_back(w); rh.push_back(h);
+        for (int yy = y - h / 2; yy <= y + h / 2; ++yy)
+            for (int xx = x - w / 2; xx <= x + w / 2; ++xx) tile[idx(xx, yy)] = T_DIRT;
+        rooms.push_back({x + 0.5f, y + 0.5f});
+    }
+    static const uint8_t floors[4] = {T_DIRT, T_MOSS, T_CRYPT, T_FORGE};
+    uint8_t fl = floors[dungeon & 3];
+    for (auto& t : tile)
+        if (t == T_DIRT) t = fl;
+    for (int i = 0; i < n * n; ++i) {
+        zone[i] = uint8_t(10 + dungeon);
+        if (tile[i] == T_WALL) continue;
+        float d = rng.f01();
+        int xx = i % n, yy = i / n;
+        bool nearWall = tileAt(xx + 1, yy) == T_WALL || tileAt(xx - 1, yy) == T_WALL || tileAt(xx, yy + 1) == T_WALL ||
+                        tileAt(xx, yy - 1) == T_WALL;
+        if (nearWall && d < 0.04f) deco[i] = D_TORCH;
+        else if (d < 0.02f) deco[i] = D_BONES;
+        else if (dungeon == 2 && d < 0.06f) tile[i] = T_SHALLOW;
+        else if (dungeon == 3 && d < 0.03f) tile[i] = T_LAVA;
+    }
+    spawn = rooms.front();
+    boss = rooms.back();
+    for (int yy = int(spawn.y) - 1; yy <= int(spawn.y) + 1; ++yy)
+        for (int xx = int(spawn.x) - 1; xx <= int(spawn.x) + 1; ++xx) {
+            deco[idx(xx, yy)] = D_NONE;
+            tile[idx(xx, yy)] = fl;
+        }
+    static const V4 tints[4] = {{0.8f, 0.65f, 0.5f, 1}, {0.55f, 0.75f, 0.5f, 1}, {0.6f, 0.65f, 0.9f, 1}, {0.95f, 0.55f, 0.45f, 1}};
+    wallTint = tints[dungeon & 3];
+}
+
+void World::genRealm() {
+    uint32_t s = seed;
     Rng rng(s * 7u + 3u);
     float c = n * 0.5f;
     for (int y = 0; y < n; ++y)
@@ -109,7 +211,7 @@ bool World::blocksWalk(int x, int y) const {
     uint8_t t = tile[i];
     if (t == T_DEEP || t == T_WALL) return true;
     uint8_t d = deco[i];
-    return d == D_TREE || d == D_PINE || d == D_ROCK;
+    return d == D_TREE || d == D_PINE || d == D_ROCK || d == D_FOUNTAIN || d == D_CHEST;
 }
 
 bool World::blocksShot(int x, int y) const {
@@ -140,7 +242,7 @@ V2 World::randomSpot(Rng& rng, V2 near, float minD, float maxD, int zoneWanted) 
         V2 p{near.x + std::cos(a) * d, near.y + std::sin(a) * d};
         if (!walkable(p, 0.4f)) continue;
         int t = tileAt(int(p.x), int(p.y));
-        if (t == T_SHALLOW || t == T_STONE) continue;
+        if (t == T_SHALLOW || (kind == MAP_REALM && t == T_STONE)) continue;
         if (zoneWanted >= 0 && zoneAt(p.x, p.y) != zoneWanted) continue;
         return p;
     }

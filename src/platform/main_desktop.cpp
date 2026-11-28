@@ -32,6 +32,8 @@ bool mapKey(SDL_Keycode k, GKey& g) {
         case SDLK_q: g = GKey::RotL; return true;
         case SDLK_e: g = GKey::RotR; return true;
         case SDLK_i: case SDLK_TAB: g = GKey::Inventory; return true;
+        case SDLK_h: g = GKey::Hub; return true;
+        case SDLK_f: g = GKey::Enter; return true;
         case SDLK_RETURN: g = GKey::Confirm; return true;
         case SDLK_ESCAPE: g = GKey::Back; return true;
         case SDLK_BACKSPACE: g = GKey::Backspace; return true;
@@ -54,13 +56,15 @@ void writePPM(const std::string& path, int w, int h) {
 int main(int argc, char** argv) {
     int W = 1480, H = 924;
     bool touchUi = false, bot = false;
-    int hostCls = -1, joinCls = -1;
+    int hostCls = -1, joinCls = -1, dungeon = -1;
     std::string joinIp, shotDir;
     int frames = 0, every = 60;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--touch") touchUi = true;
         else if (a == "--bot") bot = true;
+        else if (a == "--classes") hostCls = -2;
+        else if (a == "--dungeon" && i + 1 < argc) dungeon = std::atoi(argv[++i]);
         else if (a == "--host" && i + 1 < argc) hostCls = std::atoi(argv[++i]);
         else if (a == "--join" && i + 2 < argc) { joinIp = argv[++i]; joinCls = std::atoi(argv[++i]); }
         else if (a == "--shots" && i + 1 < argc) shotDir = argv[++i];
@@ -103,8 +107,9 @@ int main(int argc, char** argv) {
     SDL_GL_GetDrawableSize(win, &dw, &dh);
     if (!game.init(dw, dh, &gAudio, touchUi, ".")) return 1;
     game.setBot(bot);
-    if (hostCls >= 0) game.autoHost(hostCls);
+    if (hostCls >= 0 || hostCls == -2) game.autoHost(hostCls < 0 ? -1 : hostCls);
     if (joinCls >= 0) game.autoJoin(joinIp, joinCls);
+    if (dungeon >= 0) game.debugDungeon(dungeon);
     SDL_StartTextInput();
 
     Uint64 last = SDL_GetPerformanceCounter();

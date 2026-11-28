@@ -7,10 +7,12 @@ namespace {
 
 enum Pkt : uint8_t { PKT_HELLO = 1, PKT_WELCOME = 2, PKT_STATE = 3, PKT_BYE = 4 };
 enum Ev : uint8_t {
-    E_FIRE = 1, E_KILL, E_GONE, E_BAG, E_BAGGONE, E_GIVE, E_SHOT, E_HIT, E_TAKE, E_DROP, E_STUN, E_HEAL, E_FX
+    E_FIRE = 1, E_KILL, E_GONE, E_BAG, E_BAGGONE, E_GIVE, E_SHOT, E_HIT, E_TAKE, E_DROP, E_STUN, E_HEAL, E_FX,
+    E_MAP, E_PORTAL, E_PORTALGONE, E_ENTER, E_ZONE, E_BUFF, E_SAY, E_POISON
 };
+enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
-constexpr uint8_t kVersion = 1;
+constexpr uint8_t kVersion = 2;
 constexpr float kPlayerR = 0.35f;
 
 float angleTo(V2 a, V2 b) { return std::atan2(b.y - a.y, b.x - a.x); }
@@ -22,6 +24,9 @@ bool bagEmpty(const Bag& b) {
     return true;
 }
 
+const V4 kFxColors[6] = {{1.0f, 0.55f, 0.15f, 1}, {0.9f, 0.9f, 1.0f, 1}, {1.0f, 0.95f, 0.5f, 1},
+                         {0.4f, 0.9f, 0.3f, 1},   {0.6f, 0.4f, 1.0f, 1}, {0.4f, 0.8f, 1.0f, 1}};
+
 }  // namespace
 
 Stats Player::total() const {
@@ -29,9 +34,10 @@ Stats Player::total() const {
     for (int i = 0; i < ES_COUNT; ++i) {
         if (!equip[i]) continue;
         const Stats& b = itemDef(equip[i]).bonus;
-        s.hp += b.hp; s.mp += b.mp; s.att += b.att; s.def += b.def;
-        s.spd += b.spd; s.dex += b.dex; s.vit += b.vit; s.wis += b.wis;
+        for (int k = 0; k < ST_COUNT; ++k) s.at(k) += b.get(k);
     }
+    s.def += guardT > 0 ? guardDef : 0;
+    if (songT > 0) s.spd += s.spd * songPct / 100;
     return s;
 }
 
@@ -39,7 +45,7 @@ Stats Player::total() const {
 
 void Sim::Link::push(const Writer& w) {
     out.push_back({nextId++, w.b});
-    if (out.size() > 6000) out.pop_front();
+    if (out.size() > 8000) out.pop_front();
 }
 
 void Sim::Link::write(Writer& pkt, int budget) {
@@ -80,18 +86,22 @@ void Sim::Link::read(Reader& r, F apply) {
     }
 }
 
-// ------------------------------------------------------------------ setup
+void Sim::send(const Writer& w) {
+    if (peerConnected) link_.push(w);
+}
+
+// ------------------------------------------------------------------ setup & maps
 
 bool Sim::startHost(uint32_t seed) {
     shutdown();
     role = Role::Host;
     local = 0;
-    world.generate(seed);
-    worldReady = true;
     rng_ = Rng(seed ^ 0xA5A5u);
+    realmSeed_ = seed;
     listening = sock_.open(kPort);
     hostIps = localAddresses();
-    bossTimer_ = 0;
+    changeMap(MAP_HUB, 0, seed);
+    worldReady = true;
     return true;
 }
 
@@ -123,8 +133,68 @@ void Sim::shutdown() {
     enemies.clear();
     bullets.clear();
     bags.clear();
+    portals.clear();
+    zones.clear();
     texts.clear();
     effects.clear();
+    announce.clear();
+}
+
+void Sim::applyMap(MapKind kind, int dungeon, uint32_t seed) {
+    world.generate(kind, dungeon, seed);
+    enemies.clear();
+    bullets.clear();
+    bags.clear();
+    portals.clear();
+    zones.clear();
+    effects.clear();
+    texts.clear();
+    ++mapVersion;
+    placeLocalAtSpawn();
+    say(mapName());
+}
+
+void Sim::placeLocalAtSpawn() {
+    Player& p = me();
+    p.pos = p.target = world.spawn + V2{local == 0 ? -0.6f : 0.6f, 0};
+    if (!world.walkable(p.pos, kPlayerR)) p.pos = p.target = world.spawn;
+}
+
+void Sim::changeMap(MapKind kind, int dungeon, uint32_t seed) {
+    if (kind == MAP_REALM) seed = realmSeed_;
+    applyMap(kind, dungeon, seed);
+    if (kind == MAP_HUB) spawnPortal(world.hubPortal, MAP_REALM, 0, -1);
+    if (kind == MAP_REALM) {
+        kingTimer_ = 0;
+        thornTimer_ = 60;
+        colossusTimer_ = 120;
+    }
+    if (kind == MAP_DUNGEON) {
+        const DungeonDef& dd = dungeons()[dungeon];
+        for (size_t r = 1; r + 1 < world.rooms.size(); ++r) {
+            int count = rng_.irange(3, 5);
+            for (int k = 0; k < count; ++k) {
+                V2 at = world.rooms[r] + V2{rng_.range(-2.5f, 2.5f), rng_.range(-2.5f, 2.5f)};
+                if (!world.walkable(at, 0.4f)) at = world.rooms[r];
+                spawnEnemy(dd.monsters[rng_.irange(0, int(dd.monsters.size()) - 1)], at);
+            }
+        }
+        spawnEnemy(dd.boss, world.boss);
+    }
+    Writer w;
+    w.u8(E_MAP); w.u8(kind); w.u8(uint8_t(dungeon)); w.u32(seed);
+    send(w);
+    for (const auto& p : portals) {
+        Writer pw;
+        pw.u8(E_PORTAL); pw.u16(p.id); pw.f32(p.pos.x); pw.f32(p.pos.y); pw.u8(p.kind); pw.u8(p.dungeon);
+        send(pw);
+    }
+}
+
+std::string Sim::mapName() const {
+    if (world.kind == MAP_HUB) return "ГОРОД";
+    if (world.kind == MAP_DUNGEON) return dungeons()[world.dungeon].name;
+    return "ОСТРОВ";
 }
 
 void Sim::spawnLocal(int cls) {
@@ -134,15 +204,15 @@ void Sim::spawnLocal(int cls) {
     p.cls = cls;
     const ClassDef& c = classDef(cls);
     p.stats = c.base;
-    p.pos = p.target = world.spawn + V2{local == 0 ? -0.6f : 0.6f, 0};
-    p.equip[ES_WEAPON] = uint16_t(itemId(c.weapon, 0));
-    p.equip[ES_ABILITY] = uint16_t(itemId(c.ability, 0));
-    p.equip[ES_ARMOR] = uint16_t(itemId(c.armor, 0));
+    p.equip[ES_WEAPON] = uint16_t(weaponId(c.weapon, 0));
+    p.equip[ES_ABILITY] = uint16_t(abilityId(c.ability, 0));
+    p.equip[ES_ARMOR] = uint16_t(armorId(c.armor, 0));
     p.hp = p.maxHp();
     p.mp = float(p.maxMp());
     p.hpPots = 2;
     p.mpPots = 1;
     p.aim = -PI / 2;
+    placeLocalAtSpawn();
 }
 
 void Sim::sfx(Sfx s, float vol, float pitch) {
@@ -150,10 +220,15 @@ void Sim::sfx(Sfx s, float vol, float pitch) {
 }
 
 void Sim::text(V2 at, const std::string& s, V4 col) {
-    if (texts.size() < 120) texts.push_back({at, 0, s, col});
+    if (texts.size() < 140) texts.push_back({at, 0, s, col});
 }
 
 void Sim::effect(V2 at, float r, V4 col, float dur) { effects.push_back({at, 0, dur, r, col}); }
+
+void Sim::say(const std::string& s) {
+    announce = s;
+    announceT = 3.5f;
+}
 
 Enemy* Sim::findEnemy(uint16_t id) {
     for (auto& e : enemies)
@@ -162,9 +237,35 @@ Enemy* Sim::findEnemy(uint16_t id) {
 }
 
 int Sim::bossIndex() const {
+    int best = -1;
     for (size_t i = 0; i < enemies.size(); ++i)
-        if (enemies[i].type == EN_BOSS) return int(i);
-    return -1;
+        if (enemyDefs()[enemies[i].type].boss) {
+            if (best < 0 || enemyDefs()[enemies[i].type].hp > enemyDefs()[enemies[best].type].hp) best = int(i);
+        }
+    return best;
+}
+
+bool Sim::questTarget(V2& out, std::string& name) const {
+    const Player& p = players[local];
+    float best = 1e9f;
+    int bestTier = -1;
+    for (const auto& e : enemies) {
+        const EnemyDef& d = enemyDefs()[e.type];
+        int tier = d.boss ? 100 : d.lootTier;
+        float dd = dist(e.pos, p.pos);
+        if (tier > bestTier || (tier == bestTier && dd < best)) {
+            bestTier = tier;
+            best = dd;
+            out = e.pos;
+            name = d.name;
+        }
+    }
+    if (bestTier < 0 && world.kind == MAP_REALM) {
+        out = world.boss;
+        name = "ЦИТАДЕЛЬ";
+        return true;
+    }
+    return bestTier >= 0;
 }
 
 bool Sim::moveCircle(V2& pos, V2 delta, float r) {
@@ -186,6 +287,7 @@ void Sim::update(float dt, const SimInput& in) {
         netSend();
         return;
     }
+    announceT = std::max(0.0f, announceT - dt);
     updateLocal(dt, in);
     if (role == Role::Host) {
         updateEnemiesHost(dt);
@@ -194,11 +296,22 @@ void Sim::update(float dt, const SimInput& in) {
             bags[i].life -= dt;
             if (bags[i].life <= 0) {
                 Writer w;
-                w.u8(E_BAGGONE);
-                w.u16(bags[i].id);
-                if (peerConnected) link_.push(w);
+                w.u8(E_BAGGONE); w.u16(bags[i].id);
+                send(w);
                 bags[i] = bags.back();
                 bags.pop_back();
+            } else {
+                ++i;
+            }
+        }
+        for (size_t i = 0; i < portals.size();) {
+            if (portals[i].life >= 0) portals[i].life -= dt;
+            if (portals[i].life < 0 && portals[i].life > -0.5f && portals[i].life != -1) {
+                Writer w;
+                w.u8(E_PORTALGONE); w.u16(portals[i].id);
+                send(w);
+                portals[i] = portals.back();
+                portals.pop_back();
             } else {
                 ++i;
             }
@@ -231,6 +344,7 @@ void Sim::update(float dt, const SimInput& in) {
         o.animT += dt;
         o.atkT = std::max(0.0f, o.atkT - dt);
     }
+    updateZones(dt);
     updateBullets(dt);
     for (size_t i = 0; i < texts.size();) {
         texts[i].t += dt;
@@ -248,9 +362,13 @@ void Sim::update(float dt, const SimInput& in) {
 void Sim::updateLocal(float dt, const SimInput& in) {
     Player& p = me();
     if (!p.active || !p.alive) return;
+    p.invulnT = std::max(0.0f, p.invulnT - dt);
+    p.invisT = std::max(0.0f, p.invisT - dt);
+    p.songT = std::max(0.0f, p.songT - dt);
+    p.guardT = std::max(0.0f, p.guardT - dt);
     const ClassDef& c = classDef(p.cls);
     Stats st = p.total();
-    float speed = 4.0f + 5.6f * st.spd / 75.0f;
+    float speed = 4.0f + 5.6f * std::min(st.spd, 75) / 75.0f + std::max(0, st.spd - 75) * 0.02f;
     V2 mv = in.move;
     float ml = std::hypot(mv.x, mv.y);
     if (ml > 1) mv = mv * (1.0f / ml);
@@ -261,19 +379,25 @@ void Sim::updateLocal(float dt, const SimInput& in) {
     p.atkT = std::max(0.0f, p.atkT - dt);
     p.hurt = std::max(0.0f, p.hurt - dt);
 
+    if (world.kind == MAP_HUB) {
+        p.hp = p.maxHp();
+        p.mp = float(p.maxMp());
+    }
+
     p.fireCd -= dt;
-    if (in.fire) {
+    if (in.fire && world.kind != MAP_HUB) {
         p.aim = in.aim;
         if (p.fireCd <= 0) {
-            float rate = (1.5f + 6.5f * st.dex / 75.0f) * c.rateMul;
+            const WeaponDef& wd = weaponDef(c.weapon);
+            float rate = (1.5f + 6.5f * std::min(st.dex, 75) / 75.0f + std::max(0, st.dex - 75) * 0.03f) * wd.rateMul;
+            if (p.songT > 0) rate *= 1.0f + p.songPct / 100.0f;
             p.fireCd = 1.0f / rate;
             fireWeapon(p, p.aim, false);
             p.atkT = 0.18f;
             Writer w;
-            w.u8(E_SHOT);
-            w.f32(p.pos.x); w.f32(p.pos.y); w.f32(p.aim);
-            w.u8(uint8_t(p.cls)); w.u8(0);
-            if (peerConnected) link_.push(w);
+            w.u8(E_SHOT); w.f32(p.pos.x); w.f32(p.pos.y); w.f32(p.aim); w.u8(uint8_t(p.cls));
+            w.u16(p.equip[ES_WEAPON]); w.u8(0);
+            send(w);
         }
     } else if (p.moving) {
         p.aim = std::atan2(mv.y, mv.x);
@@ -281,70 +405,10 @@ void Sim::updateLocal(float dt, const SimInput& in) {
 
     p.abilityCd -= dt;
     const ItemDef& ab = itemDef(p.equip[ES_ABILITY]);
-    if (in.ability && p.abilityCd <= 0 && p.equip[ES_ABILITY] && p.mp >= ab.mpCost) {
+    if (in.ability && world.kind != MAP_HUB && p.abilityCd <= 0 && p.equip[ES_ABILITY] && p.mp >= ab.mpCost) {
         p.mp -= ab.mpCost;
         p.abilityCd = 0.5f;
-        int power = int(ab.power * (0.5f + st.wis / 60.0f));
-        Writer fx;
-        if (p.cls == CL_MAGE) {
-            V2 t = in.abilityTarget;
-            float d = dist(p.pos, t);
-            if (d > 7) t = p.pos + (t - p.pos) * (7.0f / d);
-            for (auto& e : enemies)
-                if (dist(e.pos, t) < 2.8f + enemyDefs()[e.type].size * 0.3f) {
-                    if (role == Role::Host) damageEnemy(e, power, true);
-                    else {
-                        Writer w;
-                        w.u8(E_HIT); w.u16(e.id); w.u16(uint16_t(power));
-                        link_.push(w);
-                        text(e.pos, std::to_string(std::max(power / 7, power - enemyDefs()[e.type].def)), V4{1, 0.6f, 0.2f, 1});
-                        e.flash = 0.15f;
-                    }
-                }
-            effect(t, 2.8f, V4{1.0f, 0.55f, 0.15f, 1});
-            fx.u8(E_FX); fx.f32(t.x); fx.f32(t.y); fx.u8(0);
-            sfx(Sfx::Zap, 0.9f, 0.6f);
-        } else if (p.cls == CL_ARCHER) {
-            archerVolley(p, in.aim, power, false);
-            Writer w;
-            w.u8(E_SHOT); w.f32(p.pos.x); w.f32(p.pos.y); w.f32(in.aim); w.u8(uint8_t(p.cls)); w.u8(1);
-            if (peerConnected) link_.push(w);
-            sfx(Sfx::Shoot, 0.9f, 0.7f);
-        } else if (p.cls == CL_KNIGHT) {
-            for (auto& e : enemies)
-                if (dist(e.pos, p.pos) < 3.2f) {
-                    if (role == Role::Host) {
-                        damageEnemy(e, power, true);
-                        if (e.type != EN_BOSS) e.stun = 2.0f;
-                    } else {
-                        Writer w;
-                        w.u8(E_HIT); w.u16(e.id); w.u16(uint16_t(power));
-                        link_.push(w);
-                        text(e.pos, std::to_string(std::max(power / 7, power - enemyDefs()[e.type].def)), V4{1, 1, 1, 1});
-                    }
-                }
-            if (role == Role::Client) {
-                Writer w;
-                w.u8(E_STUN); w.f32(p.pos.x); w.f32(p.pos.y); w.f32(3.2f); w.f32(2.0f);
-                link_.push(w);
-            }
-            effect(p.pos, 3.2f, V4{0.9f, 0.9f, 1.0f, 1});
-            fx.u8(E_FX); fx.f32(p.pos.x); fx.f32(p.pos.y); fx.u8(1);
-            sfx(Sfx::HitHeavy, 0.8f, 1.3f);
-        } else {
-            healLocal(power);
-            Player& o = partner();
-            if (o.active && o.alive && dist(o.pos, p.pos) < 6) {
-                Writer w;
-                w.u8(E_HEAL); w.u16(uint16_t(power));
-                if (peerConnected) link_.push(w);
-                text(o.pos, "+" + std::to_string(power), V4{0.4f, 1, 0.4f, 1});
-            }
-            effect(p.pos, 6.0f, V4{1.0f, 0.95f, 0.5f, 1}, 0.6f);
-            fx.u8(E_FX); fx.f32(p.pos.x); fx.f32(p.pos.y); fx.u8(2);
-            sfx(Sfx::LevelUp, 0.5f, 1.5f);
-        }
-        if (!fx.b.empty() && peerConnected) link_.push(fx);
+        useAbility(p, in);
     }
 
     if (in.hpPot && p.hpPots > 0 && p.hp < p.maxHp()) {
@@ -367,6 +431,249 @@ void Sim::updateLocal(float dt, const SimInput& in) {
     p.mp = std::min(float(p.maxMp()), p.mp + (0.5f + 0.06f * st.wis) * dt);
 }
 
+void Sim::useAbility(Player& p, const SimInput& in) {
+    const ItemDef& ab = itemDef(p.equip[ES_ABILITY]);
+    Stats st = p.total();
+    int power = int(ab.power * (0.5f + st.wis / 60.0f));
+    V2 t = in.abilityTarget;
+    float d = dist(p.pos, t);
+    if (d > 7.5f) t = p.pos + (t - p.pos) * (7.5f / d);
+    auto fx = [&](V2 at, int kind, float r) {
+        effect(at, r, kFxColors[kind]);
+        Writer w;
+        w.u8(E_FX); w.f32(at.x); w.f32(at.y); w.u8(uint8_t(kind)); w.f32(r);
+        send(w);
+    };
+    auto zone = [&](int kind, V2 at, float r, float delay, float dur, int pw, int follow) {
+        Area z;
+        z.kind = kind; z.pos = at; z.r = r; z.delay = delay; z.dur = dur; z.power = pw; z.owner = true; z.follow = follow;
+        zones.push_back(z);
+        Writer w;
+        w.u8(E_ZONE); w.u8(uint8_t(kind)); w.f32(at.x); w.f32(at.y); w.f32(r); w.f32(delay); w.f32(dur);
+        w.u8(follow >= 0 ? 1 : 0);
+        send(w);
+    };
+    auto buffPartner = [&](int kind, float dur, int value, float radius) {
+        Player& o = partner();
+        if (o.active && o.alive && dist(o.pos, p.pos) < radius) {
+            Writer w;
+            w.u8(E_BUFF); w.u8(uint8_t(kind)); w.f32(dur); w.u16(uint16_t(value));
+            send(w);
+        }
+    };
+    switch (itemDef(p.equip[ES_ABILITY]).sub) {
+        case AB_FIREBURST:
+            for (auto& e : enemies)
+                if (dist(e.pos, t) < 2.8f + enemyDefs()[e.type].size * 0.3f) hitEnemy(e, power, true, V4{1, 0.6f, 0.2f, 1});
+            fx(t, 0, 2.8f);
+            sfx(Sfx::Zap, 0.9f, 0.6f);
+            break;
+        case AB_ROOTS:
+            for (auto& e : enemies)
+                if (dist(e.pos, t) < 2.6f) hitEnemy(e, power, true, V4{0.5f, 1, 0.4f, 1});
+            stunArea(t, 2.6f, 1.5f + ab.tier * 0.15f);
+            fx(t, 3, 2.6f);
+            sfx(Sfx::Thud, 0.8f, 1.4f);
+            break;
+        case AB_VOLLEY:
+            spawnArrows(p.pos, in.aim, 5, 10, power, false);
+            {
+                Writer w;
+                w.u8(E_SHOT); w.f32(p.pos.x); w.f32(p.pos.y); w.f32(in.aim); w.u8(uint8_t(p.cls)); w.u16(0); w.u8(1);
+                send(w);
+            }
+            sfx(Sfx::Shoot, 0.9f, 0.7f);
+            break;
+        case AB_TRAP:
+            zone(ZK_TRAP, t, 2.5f, 0.7f, 0.7f, power, -1);
+            sfx(Sfx::Block, 0.7f, 0.8f);
+            break;
+        case AB_SHIELDBASH:
+            for (auto& e : enemies)
+                if (dist(e.pos, p.pos) < 3.2f) hitEnemy(e, power, true, V4{1, 1, 1, 1});
+            stunArea(p.pos, 3.2f, 2.0f);
+            fx(p.pos, 1, 3.2f);
+            sfx(Sfx::HitHeavy, 0.8f, 1.3f);
+            break;
+        case AB_CONSECRATE:
+            for (auto& e : enemies)
+                if (dist(e.pos, p.pos) < 4.0f) hitEnemy(e, power, true, V4{1, 0.95f, 0.5f, 1});
+            healLocal(power * 6 / 10);
+            if (partner().active && dist(partner().pos, p.pos) < 4.0f) {
+                Writer w;
+                w.u8(E_HEAL); w.u16(uint16_t(power * 6 / 10));
+                send(w);
+            }
+            fx(p.pos, 2, 4.0f);
+            sfx(Sfx::Zap, 0.8f, 1.2f);
+            break;
+        case AB_HEAL:
+            healLocal(power);
+            if (partner().active && partner().alive && dist(partner().pos, p.pos) < 6) {
+                Writer w;
+                w.u8(E_HEAL); w.u16(uint16_t(power));
+                send(w);
+                text(partner().pos, "+" + std::to_string(power), V4{0.4f, 1, 0.4f, 1});
+            }
+            fx(p.pos, 2, 6.0f);
+            sfx(Sfx::LevelUp, 0.5f, 1.5f);
+            break;
+        case AB_AEGIS: {
+            float dur = ab.power / 1000.0f;
+            p.invulnT = dur;
+            buffPartner(BF_AEGIS, dur, 0, 5);
+            fx(p.pos, 5, 5.0f);
+            text(p.pos, "ЗАСЛОН", V4{0.6f, 0.9f, 1, 1});
+            sfx(Sfx::Bell, 0.6f, 1.4f);
+            break;
+        }
+        case AB_VANISH:
+            p.invisT = ab.power / 1000.0f;
+            fx(p.pos, 4, 1.5f);
+            text(p.pos, "НЕВИДИМОСТЬ", V4{0.7f, 0.7f, 0.8f, 1});
+            sfx(Sfx::Whoosh, 0.8f, 0.6f);
+            break;
+        case AB_POISON:
+            zone(ZK_POISON, t, 2.4f, 0, 3.0f, power, -1);
+            sfx(Sfx::Whoosh, 0.6f, 1.5f);
+            break;
+        case AB_DASH: {
+            V2 dir{std::cos(in.aim), std::sin(in.aim)};
+            V2 start = p.pos;
+            for (int s = 0; s < 18; ++s) moveCircle(p.pos, dir * 0.25f, kPlayerR);
+            p.invulnT = std::max(p.invulnT, 0.35f);
+            for (auto& e : enemies) {
+                V2 ab2 = p.pos - start;
+                float len2 = ab2.x * ab2.x + ab2.y * ab2.y;
+                float k = len2 > 0 ? clampf(((e.pos.x - start.x) * ab2.x + (e.pos.y - start.y) * ab2.y) / len2, 0, 1) : 0;
+                V2 q = start + ab2 * k;
+                if (dist(q, e.pos) < 1.2f) hitEnemy(e, power, true, V4{1, 1, 1, 1});
+            }
+            fx(p.pos, 1, 1.4f);
+            sfx(Sfx::Whoosh, 0.9f, 0.8f);
+            break;
+        }
+        case AB_BANNER:
+            zone(ZK_BANNER, p.pos, 4.0f, 0, 6.0f, ab.power, -1);
+            sfx(Sfx::Bell, 0.5f, 0.9f);
+            break;
+        case AB_BOMB:
+            zone(ZK_BOMB, t, 3.0f, 1.0f, 1.0f, power, -1);
+            sfx(Sfx::Block, 0.7f, 0.6f);
+            break;
+        case AB_TURRET:
+            zone(ZK_TURRET, t, 0.5f, 0, 8.0f, power, -1);
+            sfx(Sfx::Block, 0.8f, 1.2f);
+            break;
+        case AB_WINDSONG:
+            p.songT = 5.0f;
+            p.songPct = ab.power;
+            buffPartner(BF_SONG, 5.0f, ab.power, 6);
+            fx(p.pos, 5, 6.0f);
+            text(p.pos, "ПЕСНЬ ВЕТРА", V4{0.6f, 1, 0.9f, 1});
+            sfx(Sfx::LevelUp, 0.5f, 1.2f);
+            break;
+        case AB_SPIRITS:
+            zone(ZK_SPIRITS, p.pos, 1.6f, 0, 6.0f, power, local);
+            sfx(Sfx::Zap, 0.6f, 0.8f);
+            break;
+        default: break;
+    }
+}
+
+void Sim::updateZones(float dt) {
+    for (size_t i = 0; i < zones.size();) {
+        Area& z = zones[i];
+        if (z.follow >= 0) {
+            const Player& fp = players[z.follow];
+            z.pos = fp.pos;
+        }
+        z.t += dt;
+        bool done = false;
+        switch (z.kind) {
+            case ZK_TRAP:
+            case ZK_BOMB:
+                if (z.t >= z.delay) {
+                    if (z.owner) {
+                        for (auto& e : enemies)
+                            if (dist(e.pos, z.pos) < z.r) hitEnemy(e, z.power, true, V4{1, 0.7f, 0.3f, 1});
+                        if (z.kind == ZK_TRAP) stunArea(z.pos, z.r, 1.0f);
+                    }
+                    effect(z.pos, z.r, kFxColors[0], 0.4f);
+                    sfx(Sfx::HitHeavy, 0.7f, 0.7f);
+                    done = true;
+                }
+                break;
+            case ZK_POISON:
+                z.tick -= dt;
+                if (z.owner && z.tick <= 0) {
+                    z.tick = 0.5f;
+                    for (auto& e : enemies)
+                        if (dist(e.pos, z.pos) < z.r) hitEnemy(e, z.power / 6, true, V4{0.5f, 1, 0.3f, 1});
+                }
+                done = z.t >= z.dur;
+                break;
+            case ZK_BANNER: {
+                Player& p = me();
+                if (p.alive && dist(p.pos, z.pos) < z.r) {
+                    p.guardT = 0.3f;
+                    p.guardDef = 10;
+                    p.regenHp += z.power * dt;
+                }
+                done = z.t >= z.dur;
+                break;
+            }
+            case ZK_SPIRITS:
+                if (z.owner) {
+                    z.tick -= dt;
+                    if (z.tick <= 0) {
+                        z.tick = 0.4f;
+                        for (int k = 0; k < 3; ++k) {
+                            float a = z.t * 3.0f + k * 2 * PI / 3;
+                            V2 orb = z.pos + V2{std::cos(a), std::sin(a)} * z.r;
+                            for (auto& e : enemies)
+                                if (dist(e.pos, orb) < 0.6f + enemyDefs()[e.type].size * 0.3f)
+                                    hitEnemy(e, z.power, true, V4{0.6f, 0.9f, 1, 1});
+                        }
+                    }
+                }
+                done = z.t >= z.dur;
+                break;
+            case ZK_TURRET:
+                z.cd -= dt;
+                if (z.cd <= 0) {
+                    const Enemy* best = nullptr;
+                    float bd = 8;
+                    for (const auto& e : enemies) {
+                        float d = dist(e.pos, z.pos);
+                        if (d < bd) { bd = d; best = &e; }
+                    }
+                    if (best) {
+                        z.cd = 0.25f;
+                        float a = angleTo(z.pos, best->pos);
+                        Bullet b;
+                        b.pos = z.pos;
+                        b.vel = V2{std::cos(a), std::sin(a)} * 16.0f;
+                        b.life = b.maxLife = 0.55f;
+                        b.spr = SP_P_XBOLT;
+                        b.size = 0.55f;
+                        b.cosmetic = !z.owner;
+                        b.dmg = z.power;
+                        bullets.push_back(b);
+                    }
+                }
+                done = z.t >= z.dur;
+                break;
+        }
+        if (done) {
+            zones[i] = zones.back();
+            zones.pop_back();
+        } else {
+            ++i;
+        }
+    }
+}
+
 void Sim::healLocal(int amount) {
     Player& p = me();
     if (!p.alive) return;
@@ -375,33 +682,40 @@ void Sim::healLocal(int amount) {
     sfx(Sfx::Loot, 0.6f, 1.2f);
 }
 
-void Sim::fireWeapon(Player& p, float aim, bool cosmetic) {
+void Sim::fireWeapon(const Player& p, float aim, bool cosmetic) {
     const ClassDef& c = classDef(p.cls);
+    const WeaponDef& wd = weaponDef(c.weapon);
     const ItemDef& w = itemDef(p.equip[ES_WEAPON]);
     Stats st = p.total();
+    int shots = w.shots > 0 ? w.shots : wd.shots;
+    float spread = w.shots > 0 ? w.spread : wd.spread;
+    float gap = w.shots > 0 ? (w.spread == 0 ? 0.25f : 0.0f) : wd.gap;
+    SpriteId proj = w.proj != SP_COUNT ? w.proj : wd.proj;
     V2 dir{std::cos(aim), std::sin(aim)}, side{-dir.y, dir.x};
-    for (int s = 0; s < c.shots; ++s) {
+    for (int s = 0; s < shots; ++s) {
+        float k = s - (shots - 1) * 0.5f;
+        float a = aim + k * spread * DEG;
+        V2 d2{std::cos(a), std::sin(a)};
         Bullet b;
-        float off = (s - (c.shots - 1) * 0.5f) * c.shotGap;
-        b.pos = p.pos + dir * 0.3f + side * off;
-        b.vel = dir * c.projSpeed;
-        b.life = b.maxLife = c.projLife;
-        b.spr = uint8_t(c.proj);
-        b.size = c.projSize;
-        b.pierce = c.pierce;
+        b.pos = p.pos + dir * 0.3f + side * (k * gap);
+        b.vel = d2 * wd.speed;
+        b.life = b.maxLife = wd.life;
+        b.spr = uint8_t(proj);
+        b.size = wd.size;
+        b.pierce = wd.pierce;
         b.cosmetic = cosmetic;
         int base = w.dmgMax > 0 ? w.dmgMin + int(rng_.f01() * (w.dmgMax - w.dmgMin + 1)) : 10;
         b.dmg = int(base * (0.5f + st.att / 50.0f));
         bullets.push_back(b);
     }
-    if (!cosmetic) sfx(p.cls == CL_ARCHER ? Sfx::Whoosh : Sfx::Shoot, 0.35f, 0.9f + rng_.f01() * 0.2f);
+    if (!cosmetic) sfx(c.weapon == WT_BOW || c.weapon == WT_XBOW ? Sfx::Whoosh : Sfx::Shoot, 0.35f, 0.9f + rng_.f01() * 0.2f);
 }
 
-void Sim::archerVolley(Player& p, float aim, int dmg, bool cosmetic) {
-    for (int k = 0; k < 5; ++k) {
-        float a = aim + (k - 2) * 10 * DEG;
+void Sim::spawnArrows(V2 at, float aim, int n, float spreadDeg, int dmg, bool cosmetic) {
+    for (int k = 0; k < n; ++k) {
+        float a = aim + (k - (n - 1) * 0.5f) * spreadDeg * DEG;
         Bullet b;
-        b.pos = p.pos;
+        b.pos = at;
         b.vel = V2{std::cos(a), std::sin(a)} * 16.0f;
         b.life = b.maxLife = 0.7f;
         b.spr = SP_P_ARROW;
@@ -413,7 +727,44 @@ void Sim::archerVolley(Player& p, float aim, int dmg, bool cosmetic) {
     }
 }
 
+void Sim::hitEnemy(Enemy& e, int dmg, bool showText, V4 col) {
+    if (role == Role::Host) {
+        damageEnemy(e, dmg, showText);
+    } else {
+        Writer w;
+        w.u8(E_HIT); w.u16(e.id); w.u16(uint16_t(std::min(dmg, 65535)));
+        link_.push(w);
+        int actual = std::max(dmg * 15 / 100, dmg - enemyDefs()[e.type].def);
+        if (showText) text(e.pos, std::to_string(actual), col);
+        e.flash = 0.12f;
+        sfx(Sfx::HitLight, 0.25f, 1.6f);
+    }
+}
+
+void Sim::stunArea(V2 at, float r, float t) {
+    if (role == Role::Host) {
+        for (auto& e : enemies)
+            if (!enemyDefs()[e.type].boss && dist(e.pos, at) < r) e.stun = std::max(e.stun, t);
+    } else {
+        Writer w;
+        w.u8(E_STUN); w.f32(at.x); w.f32(at.y); w.f32(r); w.f32(t);
+        link_.push(w);
+    }
+}
+
 // ------------------------------------------------------------------ host: enemies
+
+void Sim::spawnEnemy(int type, V2 at) {
+    Enemy e;
+    e.id = nextEnemyId_++;
+    if (!nextEnemyId_) nextEnemyId_ = 1;
+    e.type = uint8_t(type);
+    e.pos = e.target = e.home = at;
+    e.hp = enemyDefs()[type].hp;
+    e.summonT = 3;
+    for (int k = 0; k < 6; ++k) e.cd[k] = rng_.range(0.5f, 2.0f);
+    enemies.push_back(e);
+}
 
 void Sim::firePattern(int type, int pat, V2 at, float ang, bool sendEvent) {
     const Pattern& pt = enemyDefs()[type].patterns[pat];
@@ -431,10 +782,10 @@ void Sim::firePattern(int type, int pat, V2 at, float ang, bool sendEvent) {
         b.srcType = type;
         bullets.push_back(b);
     }
-    if (sendEvent && peerConnected) {
+    if (sendEvent) {
         Writer w;
         w.u8(E_FIRE); w.u8(uint8_t(type)); w.u8(uint8_t(pat)); w.f32(at.x); w.f32(at.y); w.f32(ang);
-        link_.push(w);
+        send(w);
     }
 }
 
@@ -447,12 +798,13 @@ void Sim::updateEnemiesHost(float dt) {
         const EnemyDef& d = defs[e.type];
         e.t += dt;
         e.flash = std::max(0.0f, e.flash - dt);
-        // Nearest living player.
         int tgt = -1;
-        float best = 16.0f;
+        float best = d.boss ? 18.0f : 16.0f;
         for (int k = 0; k < 2; ++k) {
             const Player& p = players[k];
             if (!p.active || !p.alive) continue;
+            bool invisible = k == local ? p.invisT > 0 : p.invis;
+            if (invisible) continue;
             float dd = dist(p.pos, e.pos);
             if (dd < best) { best = dd; tgt = k; }
         }
@@ -464,29 +816,24 @@ void Sim::updateEnemiesHost(float dt) {
         V2 tp = tgt >= 0 ? players[tgt].pos : e.pos;
         V2 move{0, 0};
         float sp = d.speed;
+        auto wander = [&](float scale) {
+            e.wanderT -= dt;
+            if (e.wanderT <= 0) {
+                e.wanderT = rng_.range(0.8f, 2.2f);
+                float a = rng_.range(0, 2 * PI);
+                e.wanderDir = rng_.chance(0.3f) ? V2{0, 0} : V2{std::cos(a), std::sin(a)} * scale;
+            }
+            return e.wanderDir;
+        };
         switch (d.beh) {
             case Behavior::Wander:
-                e.wanderT -= dt;
-                if (e.wanderT <= 0) {
-                    e.wanderT = rng_.range(0.8f, 2.0f);
-                    float a = rng_.range(0, 2 * PI);
-                    e.wanderDir = rng_.chance(0.3f) ? V2{0, 0} : V2{std::cos(a), std::sin(a)};
-                }
-                move = e.wanderDir;
+                move = wander(1.0f);
                 if (tgt >= 0 && best < 6) move = (tp - e.pos) * (1.0f / std::max(best, 0.01f));
                 sp *= 0.8f;
                 break;
             case Behavior::Chase:
                 if (tgt >= 0 && best > 0.8f) move = (tp - e.pos) * (1.0f / best);
-                else if (tgt < 0) {
-                    e.wanderT -= dt;
-                    if (e.wanderT <= 0) {
-                        e.wanderT = rng_.range(1.0f, 2.5f);
-                        float a = rng_.range(0, 2 * PI);
-                        e.wanderDir = V2{std::cos(a), std::sin(a)} * 0.5f;
-                    }
-                    move = e.wanderDir;
-                }
+                else if (tgt < 0) move = wander(0.5f);
                 break;
             case Behavior::Keep:
                 if (tgt >= 0) {
@@ -494,6 +841,8 @@ void Sim::updateEnemiesHost(float dt) {
                     if (best < d.keepDist - 1) move = dir * -1.0f;
                     else if (best > d.keepDist + 1) move = dir;
                     else move = V2{-dir.y, dir.x} * (std::sin(e.t * 0.7f + e.id) > 0 ? 0.6f : -0.6f);
+                } else {
+                    move = wander(0.5f);
                 }
                 break;
             case Behavior::Orbit:
@@ -503,16 +852,19 @@ void Sim::updateEnemiesHost(float dt) {
                     V2 dv = want - e.pos;
                     float l = std::hypot(dv.x, dv.y);
                     if (l > 0.05f) move = dv * (1.0f / l);
+                } else {
+                    move = wander(0.7f);
                 }
                 break;
             case Behavior::Boss: {
                 float a = e.t * 0.35f;
-                V2 want = world.boss + V2{std::cos(a), std::sin(a)} * 2.5f;
+                V2 want = e.home + V2{std::cos(a), std::sin(a)} * 2.5f;
                 V2 dv = want - e.pos;
                 float l = std::hypot(dv.x, dv.y);
                 if (l > 0.05f) move = dv * (1.0f / l);
                 break;
             }
+            case Behavior::Still: break;
         }
         if (move.x != 0 || move.y != 0) {
             moveCircle(e.pos, move * (sp * dt), std::min(0.45f, d.size * 0.35f));
@@ -522,20 +874,14 @@ void Sim::updateEnemiesHost(float dt) {
         e.hpFrac = float(e.hp) / d.hp;
 
         int phase = e.hpFrac > 0.66f ? 0 : e.hpFrac > 0.33f ? 1 : 2;
-        if (d.beh == Behavior::Boss && phase == 1) {
+        if (d.boss && phase >= 1 && (e.type == EN_BOSS || e.type == EN_BROODMOTHER || e.type == EN_RATKING)) {
             e.summonT -= dt;
-            if (e.summonT <= 0 && enemies.size() < 140) {
+            if (e.summonT <= 0 && enemies.size() < 160) {
                 e.summonT = 8.0f;
                 V2 bossPos = e.pos;
-                for (int k = 0; k < 2; ++k) {
-                    Enemy m;
-                    m.id = nextEnemyId_++;
-                    if (!nextEnemyId_) nextEnemyId_ = 1;
-                    m.type = EN_IMP;
-                    m.pos = m.target = bossPos + V2{rng_.range(-2.0f, 2.0f), rng_.range(-2.0f, 2.0f)};
-                    m.hp = defs[EN_IMP].hp;
-                    enemies.push_back(m);
-                }
+                int minion = e.type == EN_BOSS ? EN_IMP : e.type == EN_BROODMOTHER ? EN_SPIDERLING : EN_RAT;
+                for (int k = 0; k < 2; ++k)
+                    spawnEnemy(minion, bossPos + V2{rng_.range(-2.0f, 2.0f), rng_.range(-2.0f, 2.0f)});
             }
         }
         if (tgt < 0) continue;
@@ -549,7 +895,7 @@ void Sim::updateEnemiesHost(float dt) {
             if (pt.aim == AIM_TARGET) ang = angleTo(ee.pos, tp);
             else if (pt.aim == AIM_SPIN) { ee.rot += pt.rotStep * DEG; ang = ee.rot; }
             else ang = rng_.range(0, 2 * PI);
-            ee.cd[k] = pt.cooldown * (d.beh == Behavior::Boss ? 1.0f : rng_.range(0.85f, 1.15f));
+            ee.cd[k] = pt.cooldown * (d.boss ? 1.0f : rng_.range(0.85f, 1.15f));
             firePattern(ee.type, int(k), ee.pos, ang, true);
             if (std::cos(ang) < -0.2f) ee.faceLeft = true;
             else if (std::cos(ang) > 0.2f) ee.faceLeft = false;
@@ -558,63 +904,69 @@ void Sim::updateEnemiesHost(float dt) {
 }
 
 void Sim::spawnHost(float dt) {
+    if (world.kind != MAP_REALM) return;
     spawnAcc_ += dt;
-    bossTimer_ -= dt;
+    kingTimer_ -= dt;
+    thornTimer_ -= dt;
+    colossusTimer_ -= dt;
     if (spawnAcc_ < 1.0f) return;
     spawnAcc_ = 0;
-    const auto& defs = enemyDefs();
-    if (bossIndex() < 0 && bossTimer_ <= 0) {
-        Enemy b;
-        b.id = nextEnemyId_++;
-        b.type = EN_BOSS;
-        b.pos = b.target = world.boss;
-        b.hp = defs[EN_BOSS].hp;
-        b.summonT = 3;
-        enemies.push_back(b);
-        bossTimer_ = 1e9f;
+    bool hasKing = false, hasThorn = false, hasColossus = false;
+    for (const auto& e : enemies) {
+        hasKing |= e.type == EN_BOSS;
+        hasThorn |= e.type == EN_THORNLORD;
+        hasColossus |= e.type == EN_COLOSSUS;
     }
-    // Despawn far enemies.
+    if (!hasKing && kingTimer_ <= 0) {
+        spawnEnemy(EN_BOSS, world.boss);
+        kingTimer_ = 1e9f;
+    }
+    auto eventBoss = [&](int type, int zone, float& timer, bool alive, const char* msg) {
+        if (alive || timer > 0) return;
+        V2 at = world.randomSpot(rng_, world.boss, 25, 60, zone);
+        if (at.x < 0) return;
+        spawnEnemy(type, at);
+        timer = 1e9f;
+        say(msg);
+        Writer w;
+        w.u8(E_SAY); w.u8(uint8_t(type));
+        send(w);
+    };
+    eventBoss(EN_THORNLORD, Z_FOREST, thornTimer_, hasThorn, "ВЛАДЫКА ТЕРНОВ ПРОБУДИЛСЯ В ЛЕСУ!");
+    eventBoss(EN_COLOSSUS, Z_HIGHLAND, colossusTimer_, hasColossus, "КАМЕННЫЙ ИСПОЛИН ВСТАЛ НА ПЛОСКОГОРЬЕ!");
     for (size_t i = 0; i < enemies.size();) {
         Enemy& e = enemies[i];
         bool near = false;
         for (const auto& p : players)
             if (p.active && p.alive && dist(p.pos, e.pos) < 36) near = true;
-        if (!near && e.type != EN_BOSS) {
+        if (!near && !enemyDefs()[e.type].boss) {
             Writer w;
             w.u8(E_GONE); w.u16(e.id);
-            if (peerConnected) link_.push(w);
+            send(w);
             enemies[i] = enemies.back();
             enemies.pop_back();
         } else {
             ++i;
         }
     }
-    static const int byTier[5][3] = {{EN_SLIME, EN_CRAB, EN_SLIME}, {EN_WOLF, EN_GOBLIN, EN_GOBLIN},
-                                     {EN_SHAMAN, EN_TREANT, EN_IMP},  {EN_GOLEM, EN_DKNIGHT, EN_DKNIGHT},
-                                     {EN_DKNIGHT, EN_IMP, EN_GOLEM}};
     for (const auto& p : players) {
         if (!p.active || !p.alive) continue;
         int count = 0;
         for (const auto& e : enemies)
             if (dist(e.pos, p.pos) < 24) ++count;
-        if (count >= 14 || enemies.size() > 150) continue;
+        if (count >= 14 || enemies.size() > 160) continue;
         V2 spot = world.randomSpot(rng_, p.pos, 12, 22, -1);
         if (spot.x < 0) continue;
         int z = std::min(world.zoneAt(spot.x, spot.y), world.zoneAt(p.pos.x, p.pos.y));
-        if (z == 4 && dist(spot, world.boss) < 11) continue;
-        int type = byTier[z][rng_.irange(0, 2)];
+        if (z == Z_ASH && dist(spot, world.boss) < 11) continue;
+        auto list = zoneMonsters(z);
+        if (list.empty()) continue;
+        int type = list[rng_.irange(0, int(list.size()) - 1)];
         int group = z <= 1 ? rng_.irange(2, 4) : z == 2 ? rng_.irange(1, 3) : rng_.irange(1, 2);
         for (int g = 0; g < group; ++g) {
             V2 at = spot + V2{rng_.range(-1.5f, 1.5f), rng_.range(-1.5f, 1.5f)};
             if (!world.walkable(at, 0.4f)) at = spot;
-            Enemy e;
-            e.id = nextEnemyId_++;
-            if (!nextEnemyId_) nextEnemyId_ = 1;
-            e.type = uint8_t(type);
-            e.pos = e.target = at;
-            e.hp = defs[type].hp;
-            for (int k = 0; k < 6; ++k) e.cd[k] = rng_.range(0.5f, 2.0f);
-            enemies.push_back(e);
+            spawnEnemy(type, at);
         }
     }
 }
@@ -634,35 +986,79 @@ void Sim::killEnemy(size_t i) {
     enemies[i] = enemies.back();
     enemies.pop_back();
     effect(e.pos, d.size * 0.9f, V4{1, 1, 1, 1}, 0.3f);
-    sfx(e.type == EN_BOSS ? Sfx::KO : Sfx::Thud, e.type == EN_BOSS ? 1.0f : 0.5f, 1.3f);
+    sfx(d.boss ? Sfx::KO : Sfx::Thud, d.boss ? 1.0f : 0.5f, 1.3f);
     Player& p = me();
-    if (p.alive && dist(p.pos, e.pos) < 20) gainXp(d.xp);
-    if (peerConnected) {
-        Writer w;
-        w.u8(E_KILL); w.u16(e.id); w.f32(e.pos.x); w.f32(e.pos.y); w.u16(uint16_t(d.xp)); w.u8(e.type);
-        link_.push(w);
+    if (p.alive && dist(p.pos, e.pos) < 20) {
+        gainXp(d.xp);
+        p.kills++;
+        if (d.boss) p.bossKills++;
+        if (d.boss && world.kind == MAP_DUNGEON) p.dungeons++;
     }
+    Writer w;
+    w.u8(E_KILL); w.u16(e.id); w.f32(e.pos.x); w.f32(e.pos.y); w.u16(uint16_t(d.xp)); w.u8(e.type);
+    send(w);
     dropLoot(e);
-    if (e.type == EN_BOSS) bossTimer_ = 90.0f;
+    if (d.portal >= 0 && world.kind == MAP_REALM && rng_.chance(d.portalChance)) {
+        spawnPortal(e.pos + V2{0.8f, 0.8f}, MAP_DUNGEON, d.portal, 40);
+        say("ОТКРЫЛСЯ ПОРТАЛ: " + dungeons()[d.portal].name);
+    }
+    if (d.boss && world.kind == MAP_DUNGEON) {
+        spawnPortal(e.pos, MAP_HUB, 0, 120);
+        say("ПОДЗЕМЕЛЬЕ ПРОЙДЕНО!");
+    }
+    if (e.type == EN_BOSS) kingTimer_ = 120.0f;
+    if (e.type == EN_THORNLORD) thornTimer_ = 150.0f;
+    if (e.type == EN_COLOSSUS) colossusTimer_ = 180.0f;
 }
+
+int Sim::localTierBias() const { return 0; }
 
 void Sim::dropLoot(const Enemy& e) {
     const EnemyDef& d = enemyDefs()[e.type];
-    bool boss = e.type == EN_BOSS;
-    float chance = boss ? 1.0f : 0.12f + d.tier * 0.07f;
+    bool boss = d.boss;
+    float chance = boss ? 1.0f : 0.14f + d.lootTier * 0.05f;
     if (!rng_.chance(chance)) return;
     std::vector<uint16_t> items;
-    int n = boss ? 6 : rng_.irange(1, 2);
+    int lt = d.lootTier;
+    int n = boss ? rng_.irange(4, 6) : rng_.irange(1, 2);
     for (int k = 0; k < n; ++k) {
-        if (!boss && rng_.chance(0.4f)) {
-            items.push_back(uint16_t(itemId(rng_.chance(0.7f) ? IK_HPPOT : IK_MPPOT, 0)));
+        if (!boss && rng_.chance(0.35f)) {
+            items.push_back(uint16_t(rng_.chance(0.7f) ? hpPotId() : mpPotId()));
             continue;
         }
-        int kind = rng_.irange(0, IK_RING);
-        int tier = boss ? rng_.irange(5, 6) : clampf(float(d.tier + rng_.irange(0, 1)), 0, 5);
-        items.push_back(uint16_t(itemId(ItemKind(kind), tier)));
+        // Half the gear favours a class that is in play.
+        int cls = -1;
+        if (rng_.chance(0.5f)) {
+            const Player& p = players[rng_.irange(0, 1)];
+            if (p.active) cls = p.cls;
+        }
+        int bonus = boss ? 2 : 0;
+        float r = rng_.f01();
+        if (r < 0.35f) {
+            int wt = cls >= 0 ? classDef(cls).weapon : rng_.irange(0, WT_COUNT - 1);
+            items.push_back(uint16_t(weaponId(wt, lt * 2 + rng_.irange(-1, 1) + bonus)));
+        } else if (r < 0.55f) {
+            int ak = cls >= 0 ? classDef(cls).ability : rng_.irange(0, AB_COUNT - 1);
+            items.push_back(uint16_t(abilityId(ak, lt + rng_.irange(-1, 0) + bonus / 2)));
+        } else if (r < 0.8f) {
+            int at = cls >= 0 ? classDef(cls).armor : rng_.irange(0, AT_COUNT - 1);
+            items.push_back(uint16_t(armorId(at, lt * 2 + rng_.irange(-1, 1) + bonus)));
+        } else {
+            items.push_back(uint16_t(ringId(rng_.irange(0, ST_COUNT - 1), lt - 1 + rng_.irange(0, 1) + bonus / 2)));
+        }
     }
-    spawnBag(e.pos, items);
+    if (boss) {
+        for (int u : d.uniques)
+            if (rng_.chance(0.3f)) items.push_back(uint16_t(u));
+        if (d.zone >= Z_DUNGEON || e.type == EN_BOSS) {
+            int pots = rng_.irange(1, 2);
+            for (int k = 0; k < pots; ++k) items.push_back(uint16_t(statPotId(rng_.irange(0, ST_COUNT - 1))));
+        }
+    }
+    for (size_t at = 0; at < items.size(); at += kInvSize) {
+        std::vector<uint16_t> chunk(items.begin() + at, items.begin() + std::min(items.size(), at + kInvSize));
+        spawnBag(e.pos + V2{float(at / kInvSize) * 0.8f, 0}, chunk);
+    }
 }
 
 void Sim::spawnBag(V2 at, const std::vector<uint16_t>& items) {
@@ -670,40 +1066,56 @@ void Sim::spawnBag(V2 at, const std::vector<uint16_t>& items) {
     b.id = nextBagId_++;
     if (!nextBagId_) nextBagId_ = 1;
     b.pos = at;
-    b.life = 40.0f;
+    b.life = 45.0f;
     int maxTier = 0;
+    bool special = false;
     for (size_t k = 0; k < items.size() && k < kInvSize; ++k) {
         b.items[k] = items[k];
         const ItemDef& d = itemDef(items[k]);
-        if (d.kind < IK_HPPOT) maxTier = std::max(maxTier, d.tier);
+        if (d.cat == IC_WEAPON || d.cat == IC_ARMOR) maxTier = std::max(maxTier, d.tier);
+        if (d.cat == IC_ABILITY || d.cat == IC_RING) maxTier = std::max(maxTier, d.tier * 2);
+        special |= d.unique || d.cat == IC_STATPOT;
     }
-    b.tier = uint8_t(maxTier <= 2 ? 0 : maxTier <= 4 ? 1 : 2);
+    b.tier = uint8_t(special || maxTier >= 10 ? 2 : maxTier >= 6 ? 1 : 0);
     bags.push_back(b);
     sendBag(b);
     sfx(Sfx::Loot, 0.4f, b.tier == 2 ? 0.7f : 1.0f);
 }
 
 void Sim::sendBag(const Bag& b) {
-    if (role != Role::Host || !peerConnected) return;
+    if (role != Role::Host) return;
     Writer w;
     w.u8(E_BAG); w.u16(b.id); w.f32(b.pos.x); w.f32(b.pos.y); w.u8(b.tier);
     for (int k = 0; k < kInvSize; ++k) w.u16(b.items[k]);
-    link_.push(w);
+    send(w);
+}
+
+void Sim::spawnPortal(V2 at, int kind, int dungeon, float life) {
+    Portal p;
+    p.id = kind == MAP_REALM && world.kind == MAP_HUB ? 1 : nextPortalId_++;
+    p.pos = at;
+    p.kind = uint8_t(kind);
+    p.dungeon = uint8_t(dungeon);
+    p.life = life;
+    portals.push_back(p);
+    Writer w;
+    w.u8(E_PORTAL); w.u16(p.id); w.f32(at.x); w.f32(at.y); w.u8(p.kind); w.u8(p.dungeon);
+    send(w);
 }
 
 void Sim::gainXp(int amount) {
     Player& p = me();
-    if (!p.alive || p.level >= kMaxLevel) return;
+    if (!p.alive) return;
+    p.totalXp += amount;
+    if (p.level >= kMaxLevel) return;
     p.xp += amount;
     text(p.pos + V2{0, -0.6f}, "+" + std::to_string(amount) + " ОПЫТА", V4{0.5f, 1, 0.5f, 1});
     const ClassDef& c = classDef(p.cls);
     while (p.level < kMaxLevel && p.xp >= xpForLevel(p.level)) {
         p.xp -= xpForLevel(p.level);
         p.level++;
-        Stats& s = p.stats;
-        const Stats& g = c.perLevel;
-        s.hp += g.hp; s.mp += g.mp; s.att += g.att; s.def += g.def;
-        s.spd += g.spd; s.dex += g.dex; s.vit += g.vit; s.wis += g.wis;
+        for (int k = 0; k < ST_COUNT; ++k)
+            p.stats.at(k) = std::min(c.maxStats.get(k), p.stats.get(k) + c.perLevel.get(k));
         p.hp = p.maxHp();
         p.mp = float(p.maxMp());
         text(p.pos + V2{0, -1.2f}, "УРОВЕНЬ " + std::to_string(p.level) + "!", V4{1, 0.9f, 0.3f, 1});
@@ -729,18 +1141,20 @@ void Sim::updateBullets(float dt) {
         if (b.life <= 0 || world.blocksShot(int(std::floor(b.pos.x)), int(std::floor(b.pos.y)))) dead = true;
         if (!dead && b.enemy) {
             if (p.alive && p.active && dist(b.pos, p.pos) < 0.45f) {
-                int dmg = std::max(b.dmg * 15 / 100, b.dmg - p.total().def);
-                p.hp -= dmg;
-                p.hurt = 0.2f;
-                text(p.pos, std::to_string(dmg), V4{1, 0.2f, 0.2f, 1});
-                sfx(Sfx::Hurt, 0.6f, 0.9f + rng_.f01() * 0.2f);
                 dead = true;
-                if (p.hp <= 0) {
-                    p.hp = 0;
-                    p.alive = false;
-                    lastKiller = b.srcType >= 0 ? enemyDefs()[b.srcType].name : "";
-                    effect(p.pos, 2.0f, V4{1, 0.2f, 0.2f, 1}, 0.8f);
-                    sfx(Sfx::KO, 0.8f, 1.2f);
+                if (p.invulnT <= 0) {
+                    int dmg = std::max(b.dmg * 15 / 100, b.dmg - p.total().def);
+                    p.hp -= dmg;
+                    p.hurt = 0.2f;
+                    text(p.pos, std::to_string(dmg), V4{1, 0.2f, 0.2f, 1});
+                    sfx(Sfx::Hurt, 0.6f, 0.9f + rng_.f01() * 0.2f);
+                    if (p.hp <= 0) {
+                        p.hp = 0;
+                        p.alive = false;
+                        lastKiller = b.srcType >= 0 ? enemyDefs()[b.srcType].name : "";
+                        effect(p.pos, 2.0f, V4{1, 0.2f, 0.2f, 1}, 0.8f);
+                        sfx(Sfx::KO, 0.8f, 1.2f);
+                    }
                 }
             }
         } else if (!dead) {
@@ -753,21 +1167,11 @@ void Sim::updateBullets(float dt) {
                 if (already) continue;
                 b.hit.push_back(e.id);
                 if (!b.cosmetic) {
-                    if (role == Role::Host) {
-                        damageEnemy(e, b.dmg, true);
-                        if (e.hp <= 0) {
-                            killEnemy(k);
-                            if (!b.pierce) dead = true;
-                            break;
-                        }
-                    } else {
-                        Writer w;
-                        w.u8(E_HIT); w.u16(e.id); w.u16(uint16_t(b.dmg));
-                        link_.push(w);
-                        int actual = std::max(b.dmg * 15 / 100, b.dmg - enemyDefs()[e.type].def);
-                        text(e.pos, std::to_string(actual), V4{1, 0.3f, 0.3f, 1});
-                        e.flash = 0.12f;
-                        sfx(Sfx::HitLight, 0.25f, 1.6f);
+                    hitEnemy(e, b.dmg, true);
+                    if (role == Role::Host && e.hp <= 0) {
+                        killEnemy(k);
+                        if (!b.pierce) dead = true;
+                        break;
                     }
                 }
                 if (!b.pierce) { dead = true; break; }
@@ -794,11 +1198,17 @@ Bag* Sim::bagAt(V2 p, float r) {
     return best;
 }
 
+Portal* Sim::portalAt(V2 p, float r) {
+    for (auto& pt : portals)
+        if (dist(pt.pos, p) < r) return &pt;
+    return nullptr;
+}
+
 bool Sim::giveItem(uint16_t item) {
     Player& p = me();
     const ItemDef& d = itemDef(item);
-    if (d.kind == IK_HPPOT) { p.hpPots++; return true; }
-    if (d.kind == IK_MPPOT) { p.mpPots++; return true; }
+    if (d.cat == IC_HPPOT) { p.hpPots++; return true; }
+    if (d.cat == IC_MPPOT) { p.mpPots++; return true; }
     for (int k = 0; k < kInvSize; ++k)
         if (!p.inv[k]) { p.inv[k] = item; return true; }
     return false;
@@ -812,8 +1222,7 @@ void Sim::takeFromBag(uint16_t bagId, int slot) {
     uint16_t item = b->items[slot];
     Player& p = me();
     const ItemDef& d = itemDef(item);
-    bool potion = d.kind == IK_HPPOT || d.kind == IK_MPPOT;
-    bool room = potion;
+    bool room = d.cat == IC_HPPOT || d.cat == IC_MPPOT;
     for (int k = 0; k < kInvSize; ++k) room |= p.inv[k] == 0;
     if (!room) {
         text(p.pos, "СУМКА ПОЛНА", V4{1, 0.5f, 0.3f, 1});
@@ -856,7 +1265,21 @@ void Sim::useInvItem(int invSlot) {
     Player& p = me();
     if (invSlot < 0 || invSlot >= kInvSize || !p.inv[invSlot]) return;
     uint16_t item = p.inv[invSlot];
-    int slot = slotForKind(itemDef(item).kind);
+    const ItemDef& d = itemDef(item);
+    if (d.cat == IC_STATPOT) {
+        const ClassDef& c = classDef(p.cls);
+        int s = d.sub, add = s < 2 ? 5 : 1;
+        if (p.stats.get(s) >= c.maxStats.get(s)) {
+            text(p.pos, "УЖЕ НА МАКСИМУМЕ", V4{1, 0.8f, 0.3f, 1});
+            return;
+        }
+        p.stats.at(s) = std::min(c.maxStats.get(s), p.stats.get(s) + add);
+        p.inv[invSlot] = 0;
+        text(p.pos, std::string(statName(s)) + " +" + std::to_string(add), V4{1, 0.9f, 0.4f, 1});
+        sfx(Sfx::LevelUp, 0.6f, 1.3f);
+        return;
+    }
+    int slot = slotForItem(item);
     if (slot < 0 || !canEquip(p.cls, item, slot)) {
         text(p.pos, "НЕ ДЛЯ ЭТОГО КЛАССА", V4{1, 0.5f, 0.3f, 1});
         return;
@@ -869,6 +1292,33 @@ void Sim::useInvItem(int invSlot) {
     sfx(Sfx::Select, 0.5f);
 }
 
+void Sim::enterPortal(uint16_t id) {
+    Portal* pt = nullptr;
+    for (auto& p : portals)
+        if (p.id == id) pt = &p;
+    if (!pt) return;
+    if (role == Role::Host) {
+        MapKind k = MapKind(pt->kind);
+        int dg = pt->dungeon;
+        changeMap(k, dg, rng_.next());
+    } else {
+        Writer w;
+        w.u8(E_ENTER); w.u16(id);
+        link_.push(w);
+    }
+    sfx(Sfx::Zap, 0.8f, 0.5f);
+}
+
+void Sim::goHub() {
+    if (world.kind == MAP_HUB) return;
+    if (role == Role::Host) changeMap(MAP_HUB, 0, rng_.next());
+    else {
+        Writer w;
+        w.u8(E_ENTER); w.u16(0);
+        link_.push(w);
+    }
+}
+
 // ------------------------------------------------------------------ networking
 
 void Sim::writePlayer(Writer& w, const Player& p) {
@@ -879,9 +1329,10 @@ void Sim::writePlayer(Writer& w, const Player& p) {
     w.f32(p.pos.x);
     w.f32(p.pos.y);
     w.f32(p.aim);
-    w.u8(uint8_t((p.moving ? 1 : 0) | (p.atkT > 0 ? 2 : 0)));
+    w.u8(uint8_t((p.moving ? 1 : 0) | (p.atkT > 0 ? 2 : 0) | (p.invisT > 0 ? 4 : 0) | (p.invulnT > 0 ? 8 : 0)));
     w.u16(uint16_t(std::max(0, p.hp)));
     w.u16(uint16_t(p.maxHp()));
+    w.u8(uint8_t(mapVersion));
 }
 
 void Sim::readPlayer(Reader& r, Player& p) {
@@ -894,8 +1345,11 @@ void Sim::readPlayer(Reader& r, Player& p) {
     uint8_t fl = r.u8();
     p.moving = fl & 1;
     if (fl & 2) p.atkT = 0.18f;
+    p.invis = (fl & 4) != 0;
+    p.invulnT = (fl & 8) ? 0.1f : 0.0f;
     p.hp = r.u16();
     p.netMaxHp = std::max<int>(1, r.u16());
+    r.u8();
     if (!r.bad) p.target = {x, y};
 }
 
@@ -904,8 +1358,7 @@ void Sim::netReceive() {
     uint8_t buf[2048];
     NetAddr from;
     int n;
-    float dtGuess = 1.0f / 60.0f;
-    sinceHeard_ += dtGuess;
+    sinceHeard_ += 1.0f / 60.0f;
     while ((n = sock_.recv(from, buf, sizeof(buf))) > 0) {
         Reader r(buf, n);
         if (r.u16() != kMagic) continue;
@@ -914,18 +1367,23 @@ void Sim::netReceive() {
             if (type == PKT_HELLO) {
                 uint8_t ver = r.u8();
                 if (ver != kVersion) continue;
-                if (!peerConnected || !(from == peer_)) {
-                    if (peerConnected && !(from == peer_)) continue;  // only one partner
+                if (peerConnected && !(from == peer_)) continue;  // only one partner
+                if (!peerConnected) {
                     peer_ = from;
                     peerConnected = true;
                     link_.reset();
                     players[1] = Player{};
                     for (const auto& b : bags) sendBag(b);
-                    text(me().pos + V2{0, -1}, "НАПАРНИК ПОДКЛЮЧИЛСЯ", V4{0.5f, 1, 1, 1});
+                    for (const auto& p : portals) {
+                        Writer pw;
+                        pw.u8(E_PORTAL); pw.u16(p.id); pw.f32(p.pos.x); pw.f32(p.pos.y); pw.u8(p.kind); pw.u8(p.dungeon);
+                        send(pw);
+                    }
+                    say("НАПАРНИК ПОДКЛЮЧИЛСЯ");
                 }
                 sinceHeard_ = 0;
                 Writer w;
-                w.u16(kMagic); w.u8(PKT_WELCOME); w.u32(world.seed);
+                w.u16(kMagic); w.u8(PKT_WELCOME); w.u32(world.seed); w.u8(world.kind); w.u8(uint8_t(world.dungeon));
                 sock_.send(peer_, w.b.data(), int(w.b.size()));
             } else if (type == PKT_STATE && peerConnected && from == peer_) {
                 sinceHeard_ = 0;
@@ -936,15 +1394,16 @@ void Sim::netReceive() {
             } else if (type == PKT_BYE && from == peer_) {
                 peerConnected = false;
                 players[1] = Player{};
-                text(me().pos + V2{0, -1}, "НАПАРНИК ВЫШЕЛ", V4{1, 0.6f, 0.4f, 1});
+                say("НАПАРНИК ВЫШЕЛ");
             }
         } else {
             if (!(from == peer_)) continue;
             sinceHeard_ = 0;
             if (type == PKT_WELCOME) {
                 uint32_t seed = r.u32();
-                if (!worldReady) {
-                    world.generate(seed);
+                uint8_t kind = r.u8(), dg = r.u8();
+                if (!worldReady && !r.bad) {
+                    applyMap(MapKind(kind % 3), dg % 4, seed);
                     worldReady = true;
                     peerConnected = true;
                     link_.reset();
@@ -987,7 +1446,7 @@ void Sim::netReceive() {
         if (role == Role::Host) {
             peerConnected = false;
             players[1] = Player{};
-            text(me().pos + V2{0, -1}, "СВЯЗЬ С НАПАРНИКОМ ПОТЕРЯНА", V4{1, 0.6f, 0.4f, 1});
+            say("СВЯЗЬ С НАПАРНИКОМ ПОТЕРЯНА");
         } else {
             connectionLost = true;
             peerConnected = false;
@@ -1013,9 +1472,16 @@ void Sim::handleEvent(Reader& r) {
             for (size_t i = 0; i < enemies.size(); ++i)
                 if (enemies[i].id == id) { enemies[i] = enemies.back(); enemies.pop_back(); break; }
             V2 at{x, y};
+            bool boss = t < enemyDefs().size() && enemyDefs()[t].boss;
             effect(at, t < enemyDefs().size() ? enemyDefs()[t].size * 0.9f : 1.0f, V4{1, 1, 1, 1}, 0.3f);
-            sfx(t == EN_BOSS ? Sfx::KO : Sfx::Thud, t == EN_BOSS ? 1.0f : 0.5f, 1.3f);
-            if (me().alive && dist(me().pos, at) < 20) gainXp(xp);
+            sfx(boss ? Sfx::KO : Sfx::Thud, boss ? 1.0f : 0.5f, 1.3f);
+            Player& p = me();
+            if (p.alive && dist(p.pos, at) < 20) {
+                gainXp(xp);
+                p.kills++;
+                if (boss) p.bossKills++;
+                if (boss && world.kind == MAP_DUNGEON) p.dungeons++;
+            }
             break;
         }
         case E_GONE: {
@@ -1031,7 +1497,7 @@ void Sim::handleEvent(Reader& r) {
             b.pos.y = r.f32();
             b.tier = r.u8();
             for (int k = 0; k < kInvSize; ++k) b.items[k] = r.u16();
-            b.life = 60;
+            b.life = 45;
             if (r.bad) break;
             bool found = false;
             for (auto& x : bags)
@@ -1056,15 +1522,17 @@ void Sim::handleEvent(Reader& r) {
         }
         case E_SHOT: {
             float x = r.f32(), y = r.f32(), a = r.f32();
-            uint8_t cls = r.u8() % CL_COUNT, ab = r.u8();
+            uint8_t cls = r.u8() % CL_COUNT;
+            uint16_t weapon = r.u16();
+            uint8_t ab = r.u8();
             if (r.bad) break;
             Player tmp = partner();
             tmp.pos = {x, y};
             tmp.cls = cls;
-            if (!tmp.equip[ES_WEAPON]) tmp.equip[ES_WEAPON] = uint16_t(itemId(classDef(cls).weapon, 0));
+            tmp.equip[ES_WEAPON] = weapon ? weapon : uint16_t(weaponId(classDef(cls).weapon, 0));
             partner().aim = a;
             partner().atkT = 0.18f;
-            if (ab) archerVolley(tmp, a, 0, true);
+            if (ab) spawnArrows({x, y}, a, 5, 10, 0, true);
             else fireWeapon(tmp, a, true);
             break;
         }
@@ -1106,7 +1574,7 @@ void Sim::handleEvent(Reader& r) {
             float x = r.f32(), y = r.f32(), rad = r.f32(), t = r.f32();
             if (role != Role::Host) break;
             for (auto& e : enemies)
-                if (e.type != EN_BOSS && dist(e.pos, {x, y}) < rad) e.stun = t;
+                if (!enemyDefs()[e.type].boss && dist(e.pos, {x, y}) < rad) e.stun = std::max(e.stun, t);
             break;
         }
         case E_HEAL: {
@@ -1117,9 +1585,73 @@ void Sim::handleEvent(Reader& r) {
         case E_FX: {
             float x = r.f32(), y = r.f32();
             uint8_t k = r.u8();
-            static const V4 cols[3] = {{1.0f, 0.55f, 0.15f, 1}, {0.9f, 0.9f, 1.0f, 1}, {1.0f, 0.95f, 0.5f, 1}};
-            static const float rad[3] = {2.8f, 3.2f, 6.0f};
-            if (k < 3) effect({x, y}, rad[k], cols[k]);
+            float rad = r.f32();
+            if (k < 6 && !r.bad) effect({x, y}, rad, kFxColors[k]);
+            break;
+        }
+        case E_MAP: {
+            uint8_t kind = r.u8(), dg = r.u8();
+            uint32_t seed = r.u32();
+            if (!r.bad && role == Role::Client) applyMap(MapKind(kind % 3), dg % 4, seed);
+            break;
+        }
+        case E_PORTAL: {
+            Portal p;
+            p.id = r.u16();
+            p.pos.x = r.f32();
+            p.pos.y = r.f32();
+            p.kind = r.u8();
+            p.dungeon = r.u8();
+            p.life = 1;
+            if (r.bad) break;
+            bool found = false;
+            for (auto& x : portals)
+                if (x.id == p.id) { x = p; found = true; }
+            if (!found) portals.push_back(p);
+            break;
+        }
+        case E_PORTALGONE: {
+            uint16_t id = r.u16();
+            for (size_t i = 0; i < portals.size(); ++i)
+                if (portals[i].id == id) { portals[i] = portals.back(); portals.pop_back(); break; }
+            break;
+        }
+        case E_ENTER: {
+            uint16_t id = r.u16();
+            if (role != Role::Host) break;
+            if (id == 0) changeMap(MAP_HUB, 0, rng_.next());
+            else enterPortal(id);
+            break;
+        }
+        case E_ZONE: {
+            Area z;
+            z.kind = r.u8();
+            z.pos.x = r.f32();
+            z.pos.y = r.f32();
+            z.r = r.f32();
+            z.delay = r.f32();
+            z.dur = r.f32();
+            bool follow = r.u8() != 0;
+            if (r.bad) break;
+            z.owner = false;
+            z.follow = follow ? 1 - local : -1;
+            if (z.kind == ZK_BANNER) z.power = 0;
+            zones.push_back(z);
+            break;
+        }
+        case E_BUFF: {
+            uint8_t k = r.u8();
+            float dur = r.f32();
+            uint16_t v = r.u16();
+            Player& p = me();
+            if (k == BF_AEGIS) { p.invulnT = std::max(p.invulnT, dur); text(p.pos, "ЗАСЛОН", V4{0.6f, 0.9f, 1, 1}); }
+            if (k == BF_SONG) { p.songT = dur; p.songPct = v; text(p.pos, "ПЕСНЬ ВЕТРА", V4{0.6f, 1, 0.9f, 1}); }
+            break;
+        }
+        case E_SAY: {
+            uint8_t t = r.u8();
+            if (t == EN_THORNLORD) say("ВЛАДЫКА ТЕРНОВ ПРОБУДИЛСЯ В ЛЕСУ!");
+            else if (t == EN_COLOSSUS) say("КАМЕННЫЙ ИСПОЛИН ВСТАЛ НА ПЛОСКОГОРЬЕ!");
             break;
         }
         default: break;
@@ -1147,12 +1679,11 @@ void Sim::netSend() {
     w.u8(PKT_STATE);
     writePlayer(w, me());
     if (role == Role::Host) {
-        // Enemies near the partner, nearest first, fill the rest of the packet.
         std::vector<std::pair<float, const Enemy*>> near;
         V2 at = partner().active ? partner().pos : me().pos;
         for (const auto& e : enemies) {
             float d = dist(e.pos, at);
-            if (d < 22 || e.type == EN_BOSS) near.push_back({d, &e});
+            if (d < 22 || enemyDefs()[e.type].boss) near.push_back({d, &e});
         }
         std::sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         if (near.size() > 70) near.resize(70);
