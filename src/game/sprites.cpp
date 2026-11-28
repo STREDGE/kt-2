@@ -18,6 +18,9 @@ const Pal kPal[] = {
     {'P', 82, 32, 122},   {'n', 142, 92, 52},   {'N', 86, 56, 30},    {'a', 152, 152, 164},
     {'A', 86, 86, 98},    {'m', 232, 102, 172}, {'h', 62, 42, 30},    {'e', 255, 70, 40},
     {'t', 60, 180, 170},  {'T', 30, 100, 96},
+    {'u', 176, 124, 74},  {'U', 62, 40, 24},   {'v', 196, 130, 236}, {'q', 236, 120, 186},
+    {'Q', 150, 48, 108},  {'j', 255, 196, 226}, {'z', 232, 38, 42},   {'Z', 124, 14, 22},
+    {'i', 255, 128, 104}, {'f', 176, 206, 255}, {'F', 52, 96, 222},   {'d', 116, 150, 214},
 };
 
 struct Art {
@@ -121,9 +124,6 @@ const Art kArt[] = {
     {SP_I_PIPE, {"........", "......n.", ".....n..", "....n...", "...n.k..", "..n.....", ".n.k....", "n......."}},
     {SP_I_TOTEM, {"..www...", ".wkwkw..", "..www...", "..nnn...", "..non...", "..nnn...", "..non...", "..NNN..."}},
     {SP_I_STATPOT, {"...aa...", "...nn...", "..wyyw..", ".wyyyyw.", ".yyyyyy.", ".yyyyyy.", "..yyyy..", "........"}},
-    {SP_BAG_BROWN, {"........", "...nn...", "..N..N..", ".nnnnnn.", "nnnnnnnn", "nnnyynnn", ".nnnnnn.", "........"}},
-    {SP_BAG_PURPLE, {"........", "...pp...", "..P..P..", ".pppppp.", "pppppppp", "pppyyppp", ".pppppp.", "........"}},
-    {SP_BAG_WHITE, {"........", "...ww...", "..a..a..", ".wwwwww.", "wwwwwwww", "wwwyywww", ".wwwwww.", "........"}},
     {SP_TREE, {"..GgG...", ".GgggGG.", "GggGgggG", "GgggGggG", ".GGgGGG.", "...nn...", "...nn...", "..NNNN.."}},
     {SP_PINE, {"...G....", "..GgG...", ".GgGgG..", "..GgG...", ".GgGgG..", "GgGgGgG.", "...n....", "..NNN..."}},
     {SP_ROCK, {"........", "........", "........", "..aaa...", ".aaaAa..", "aaAaaAa.", "AAAAAAA.", "........"}},
@@ -179,6 +179,20 @@ const ClassArt kClassArt[16] = {
      {".YYYYY..", "..yyy..a", ".ssksh.n", "..lllls.", ".llll...", "..llll..", "..l..l..", ".NN..NN."}},
     {{"..www...", ".wkwkw.y", ".wwww..n", "..RRRR.n", ".RRRRRsn", ".RoRRR.n", ".RRRRR.n", ".NN.NN.n"},
      {"..www.yo", ".wkwkwn.", ".wwwwn..", "..RRRs..", ".RRRRR..", ".RoRRR..", ".RRRRR..", ".NN.NN.."}},
+};
+
+struct BigArt {
+    SpriteId id;
+    const char* rows[16];
+};
+
+// Detailed 16x16 loot bags, one per value tier.
+const BigArt kBigArt[] = {
+    {SP_BAG_BROWN, {"................", "......NN........", ".....NuuN.......", "......NN..N.....", ".....nnnnN......", "....nuunnnn.....", "...nunnnnnnn....", "..nunnnnUUnnn...", "..nnnnnUuuUnn...", ".nnnnnnUuuUnnn..", ".nnUnnnnUUnnnn..", ".nnnnnnnnnnnUn..", "..nnnUnnnnnnnn..", "..UnnnnnnnUnnU..", "...UUnnnnnnUU...", ".....UUUUUU....."}},
+    {SP_BAG_PURPLE, {"................", "......PPPP......", ".....PvvvvP.....", "......PyyP......", ".....PppppP.....", "....PvppppppP...", "...PvpppppppP...", "..PvppPpppPppP..", "..PpppPpppPppP..", "..PpppPpppPppP..", "..PpppPpppPppP..", "..PppppPPPpppP..", "...PpppppppppP..", "....PPpppppPP...", "......PPPPP.....", "................"}},
+    {SP_BAG_PINK, {"................", ".....QQ..QQ.....", "....QjjQQjjQ....", ".....QQjjQQ.....", "......QqqQ......", ".....QqqqqQ.....", "....QjqqqqqQ....", "...QjqqqqqqqQ...", "..QjqqqyyqqqqQ..", "..QqqqyYYyqqqQ..", "..QqqqqyyqqqqQ..", "..QqqqqqqqqqqQ..", "...QqqqqqqqqQ...", "....QQqqqqQQ....", "......QQQQ......", "................"}},
+    {SP_BAG_RED, {"................", "......YYYY......", ".....YyyyyY.....", "......ZzzZ......", ".....ZzzzzZ.....", "....ZizzzzzZ....", "...ZizzzzzzzZ...", "..ZizzYYYYzzzZ..", "..ZzzYyiiyYzzZ..", "..ZzzYizziYzzZ..", "..ZzzYyiiyYzzZ..", "..ZzzzYYYYzzzZ..", "...ZzzzzzzzzZ...", "....ZZzzzzZZ....", "......ZZZZ......", "................"}},
+    {SP_BAG_WHITE, {".......f........", "......fwf.......", ".....dFFFd......", "......FwwF......", ".....dwwwwd.....", "....dwwwwwwd....", "...dwfwwwwwwd...", "..dwfwwFFwwwwd..", "..dwwwFccFwwwd..", "..dwwFcwwcFwwd..", "..dwwwFccFwwwd..", "..dwwwwFFwwwwd..", "...dwwwwwwwwd...", "....ddwwwwdd....", "......dddd......", "................"}},
 };
 
 constexpr int kAtlasSize = 512;
@@ -301,6 +315,33 @@ void Atlas::build() {
         tile[t] = {float(cx) / kAtlasSize + e, float(cy) / kAtlasSize + e, float(cx + 8) / kAtlasSize - e,
                    float(cy + 8) / kAtlasSize - e};
         tileColor[t] = {sr / 64.0f / 255.0f, sg / 64.0f / 255.0f, sb / 64.0f / 255.0f, 1};
+    }
+    // Large sprites live in their own row of 18x18 cells below the tiles.
+    int by0 = ty0 + 16;
+    for (size_t i = 0; i < sizeof(kBigArt) / sizeof(kBigArt[0]); ++i) {
+        const BigArt& art = kBigArt[i];
+        int cx = 4 + int(i) * 20, cy = by0;
+        bool solid[16][16] = {};
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x) {
+                unsigned char r, g, b;
+                if (lookup(art.rows[y][x], r, g, b)) {
+                    solid[y][x] = true;
+                    setPx(px, cx + 1 + x, cy + 1 + y, r, g, b, 255);
+                }
+            }
+        for (int y = -1; y <= 16; ++y)
+            for (int x = -1; x <= 16; ++x) {
+                if (x >= 0 && y >= 0 && x < 16 && y < 16 && solid[y][x]) continue;
+                bool near = false;
+                for (int k = 0; k < 4 && !near; ++k) {
+                    int nx = x + (k == 0) - (k == 1), ny = y + (k == 2) - (k == 3);
+                    near = nx >= 0 && ny >= 0 && nx < 16 && ny < 16 && solid[ny][nx];
+                }
+                if (near) setPx(px, cx + 1 + x, cy + 1 + y, 10, 8, 14, 255);
+            }
+        sprite[art.id] = {float(cx) / kAtlasSize, float(cy) / kAtlasSize, float(cx + 18) / kAtlasSize,
+                          float(cy + 18) / kAtlasSize};
     }
     tex = createTextureRGBA(kAtlasSize, kAtlasSize, px.data(), true);
 }

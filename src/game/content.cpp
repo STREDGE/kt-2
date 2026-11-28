@@ -228,7 +228,7 @@ std::vector<EnemyDef> buildEnemies() {
         d.lootTier = zone >= Z_DUNGEON && zone < Z_REALM_BOSS ? zone - Z_DUNGEON + 1 : zone;
     };
     const Behavior W = Behavior::Wander, C = Behavior::Chase, K = Behavior::Keep, O = Behavior::Orbit,
-                   B = Behavior::Boss, S = Behavior::Still;
+                   B = Behavior::Boss;
     // Beach.
     def(EN_SLIME, "СЛИЗЕНЬ", SP_SLIME, 0.9f, 40, 0, 1.2f, 4, W, Z_BEACH, {P(SP_P_ORB_G, 1, 0, 5, 0.9f, 8, AIM_TARGET, 0, 1.3f, 5.5f)});
     def(EN_CRAB, "КРАБ", SP_CRAB, 0.9f, 60, 0, 2.0f, 6, C, Z_BEACH, {P(SP_P_SHARD, 3, 20, 6, 0.7f, 10, AIM_TARGET, 0, 1.4f, 5)});

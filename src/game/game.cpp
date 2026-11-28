@@ -863,10 +863,21 @@ void Game::renderWorld() {
     }
     for (const auto& b : sim_.bags) {
         if (!sim_.canSee(b)) continue;
-        SpriteId s = b.tier == 2 ? SP_BAG_WHITE : b.tier == 1 ? SP_BAG_PURPLE : SP_BAG_BROWN;
+        static const SpriteId kBagSprites[5] = {SP_BAG_BROWN, SP_BAG_PURPLE, SP_BAG_PINK, SP_BAG_RED, SP_BAG_WHITE};
+        SpriteId s = kBagSprites[std::min<int>(b.tier, 4)];
         float bob = std::sin(frameNo_ * 0.08f + b.id) * 0.05f;
-        V3 base = V3{b.pos.x, layer(b.pos.x, b.pos.y), b.pos.y} - fwd3 * (0.45f - bob);
-        billboard(spr, base, 1.0f, 1.0f, s, false, kWhite);
+        V3 base = V3{b.pos.x, layer(b.pos.x, b.pos.y), b.pos.y} - fwd3 * (0.5f - bob);
+        billboard(spr, base, 1.15f, 1.15f, s, false, kWhite);
+        if (b.tier >= 3) {
+            // Valuable bags sparkle so they stand out from a distance.
+            V4 gc = b.tier == 4 ? V4{0.6f, 0.8f, 1, 0.45f} : V4{1, 0.3f, 0.25f, 0.4f};
+            glow.push_back({V3{b.pos.x, 0.41f, b.pos.y}, gc, 1.4f + 0.3f * std::sin(frameNo_ * 0.1f + b.id)});
+            for (int k = 0; k < 3; ++k) {
+                float a = frameNo_ * 0.05f + k * 2.1f + b.id;
+                glow.push_back({V3{b.pos.x + std::cos(a) * 0.6f, 0.42f, b.pos.y + std::sin(a) * 0.6f},
+                                V4{1, 1, 1, 0.5f + 0.5f * std::sin(frameNo_ * 0.3f + k)}, 0.15f});
+            }
+        }
         shadows.push_back({V3{b.pos.x, 0.01f, b.pos.y}, V4{0, 0, 0, 0.3f}, 0.5f});
     }
     const auto& defs = enemyDefs();
@@ -1093,8 +1104,10 @@ void Game::renderLoot() {
     float tw = 8 * s + 7 * g;
     float x0 = w * 0.43f - tw * 0.5f, y0 = h * 0.81f;
     r_.rect(x0 - g, y0 - h * 0.05f, tw + 2 * g, s + h * 0.05f + g, kPanel);
+    static const V4 kBagCol[5] = {{0.8f, 0.6f, 0.4f, 1}, {0.75f, 0.5f, 0.95f, 1}, {1, 0.55f, 0.8f, 1},
+                                  {1, 0.3f, 0.3f, 1},    {0.75f, 0.85f, 1, 1}};
     r_.text(x0, y0 - h * 0.04f, h * 0.024f,
-            b->owner >= 0 ? "ЛИЧНАЯ ДОБЫЧА: ВИДИШЬ ТОЛЬКО ТЫ" : "ДОБЫЧА: НАЖМИ, ЧТОБЫ ВЗЯТЬ", kGold);
+            b->owner >= 0 ? "ЛИЧНАЯ ДОБЫЧА: ВИДИШЬ ТОЛЬКО ТЫ" : "ДОБЫЧА: НАЖМИ, ЧТОБЫ ВЗЯТЬ", kBagCol[std::min<int>(b->tier, 4)]);
     for (int k = 0; k < kInvSize; ++k) slot(x0 + k * (s + g), y0, s, b->items[k], b->items[k] ? A_LOOT0 + k : 0, false);
 }
 
