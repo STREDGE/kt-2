@@ -27,6 +27,7 @@ public:
     bool backPressed();
     // Test helpers.
     void startDemo(int c0, int c1, int stage);
+    void startVsCpu(int c0, int c1, int stage);
     void openSelect();
 
 private:

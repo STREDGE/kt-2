@@ -188,6 +188,14 @@ void Game::startDemo(int c0, int c1, int stage) {
     startMatch();
 }
 
+void Game::startVsCpu(int c0, int c1, int stage) {
+    mode_ = Mode::VsCpu;
+    selChar_[0] = c0;
+    selChar_[1] = c1;
+    stageIdx_ = stage;
+    startMatch();
+}
+
 void Game::startMatch() {
     const auto& ros = roster();
     screen_ = Screen::Fight;

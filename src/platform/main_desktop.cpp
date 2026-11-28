@@ -45,7 +45,7 @@ void writePPM(const std::string& path, int w, int h) {
 
 int main(int argc, char** argv) {
     int W = 1480, H = 924;
-    bool demo = false, touchUi = false, select = false;
+    bool demo = false, touchUi = false, select = false, fight = false;
     std::string shotDir;
     int frames = 0, every = 60;
     std::vector<std::pair<int, std::string>> script;  // frame -> key name, for tests
@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
         if (a == "--demo") demo = true;
         else if (a == "--touch") touchUi = true;
         else if (a == "--select") select = true;
+        else if (a == "--fight") fight = true;
         else if (a == "--shots" && i + 1 < argc) shotDir = argv[++i];
         else if (a == "--frames" && i + 1 < argc) frames = std::atoi(argv[++i]);
         else if (a == "--every" && i + 1 < argc) every = std::atoi(argv[++i]);
@@ -102,6 +103,7 @@ int main(int argc, char** argv) {
     if (!game.init(dw, dh, &gAudio, touchUi)) return 1;
     if (demo) game.startDemo(0, 2, 0);
     if (select) game.openSelect();
+    if (fight) game.startVsCpu(1, 2, 1);
 
     SDL_GameController* pad = nullptr;
     Uint64 last = SDL_GetPerformanceCounter();

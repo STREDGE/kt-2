@@ -149,7 +149,7 @@ void Stage::build(int variant) {
         b.box({0, 2.45f, -6.5f}, {6.2f, 0.12f, 1.0f}, {0.85f, 0.9f, 1.0f});
         b.car(-6.5f, -3.4f, {0.75f, 0.73f, 0.6f});
         b.car(7.5f, -3.2f, {0.25f, 0.35f, 0.55f});
-        b.lamp(-1.5f, -3.0f, 0);
+        b.lamp(-10.5f, -3.0f, 0);
         b.lamp(12.0f, -3.0f, 1);
         b.birch(-12, -4.5f, 7);
         b.birch(-13.5f, -5.5f, 8);
