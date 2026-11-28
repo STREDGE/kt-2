@@ -1,0 +1,167 @@
+#pragma once
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <vector>
+
+#include "../engine/audio.h"
+#include "../engine/net.h"
+#include "content.h"
+#include "world.h"
+
+constexpr uint16_t kPort = 27015;
+
+struct Player {
+    bool active = false, alive = false;
+    int cls = 0;
+    V2 pos, target;
+    float aim = 0;
+    bool moving = false;
+    float animT = 0, atkT = 0;
+    int level = 1, xp = 0;
+    int hp = 0;
+    float mp = 0;
+    Stats stats;
+    uint16_t equip[ES_COUNT] = {};
+    uint16_t inv[kInvSize] = {};
+    int hpPots = 0, mpPots = 0;
+    float fireCd = 0, abilityCd = 0, hurt = 0, regenHp = 0;
+    int netMaxHp = 1;  // reported by the remote side
+
+    Stats total() const;
+    int maxHp() const { return total().hp; }
+    int maxMp() const { return total().mp; }
+};
+
+struct Enemy {
+    uint16_t id = 0;
+    uint8_t type = 0;
+    V2 pos, target, vel;
+    int hp = 0;
+    float hpFrac = 1;
+    float cd[6] = {};
+    float rot = 0, t = 0, stun = 0, flash = 0, wanderT = 0, seen = 0, summonT = 0;
+    V2 wanderDir;
+    bool faceLeft = false;
+};
+
+struct Bullet {
+    V2 pos, vel;
+    float life = 0, maxLife = 0, angVel = 0, size = 0.6f;
+    int dmg = 0;
+    uint8_t spr = 0;
+    bool enemy = false, pierce = false, cosmetic = false;
+    int srcType = -1;
+    std::vector<uint16_t> hit;
+};
+
+struct Bag {
+    uint16_t id = 0;
+    V2 pos;
+    uint16_t items[kInvSize] = {};
+    uint8_t tier = 0;
+    float life = 0;
+};
+
+struct FloatText {
+    V2 pos;
+    float t = 0;
+    std::string s;
+    V4 col;
+};
+
+struct Effect {
+    V2 pos;
+    float t = 0, dur = 0.5f, radius = 1;
+    V4 col;
+};
+
+struct SimInput {
+    V2 move;
+    bool fire = false;
+    float aim = 0;
+    bool ability = false;
+    V2 abilityTarget;
+    bool hpPot = false, mpPot = false;
+};
+
+enum class Role { Host, Client };
+
+class Sim {
+public:
+    World world;
+    Player players[2];
+    std::vector<Enemy> enemies;
+    std::vector<Bullet> bullets;
+    std::vector<Bag> bags;
+    std::vector<FloatText> texts;
+    std::vector<Effect> effects;
+    Role role = Role::Host;
+    int local = 0;
+    Audio* audio = nullptr;
+    bool worldReady = false;
+    bool peerConnected = false;
+    bool connectionLost = false;
+    bool listening = false;
+    std::string lastKiller;
+    std::vector<std::string> hostIps;
+
+    bool startHost(uint32_t seed);
+    bool startClient(const std::string& ip);
+    void shutdown();
+    void spawnLocal(int cls);
+    void update(float dt, const SimInput& in);
+
+    Player& me() { return players[local]; }
+    Player& partner() { return players[1 - local]; }
+    Bag* bagAt(V2 p, float r);
+    void takeFromBag(uint16_t bagId, int slot);
+    void dropItem(int invSlot);
+    void useInvItem(int invSlot);
+    int bossIndex() const;
+
+private:
+    struct Link {
+        std::deque<std::pair<uint32_t, std::vector<uint8_t>>> out;
+        uint32_t nextId = 1, lastRecv = 0;
+        void reset() { out.clear(); nextId = 1; lastRecv = 0; }
+        void push(const Writer& w);
+        void write(Writer& pkt, int budget);
+        template <class F>
+        void read(Reader& r, F apply);
+    };
+
+    void netReceive();
+    void netSend();
+    void handleEvent(Reader& r);
+    void writePlayer(Writer& w, const Player& p);
+    void readPlayer(Reader& r, Player& p);
+
+    void updateLocal(float dt, const SimInput& in);
+    void updateEnemiesHost(float dt);
+    void spawnHost(float dt);
+    void updateBullets(float dt);
+    void firePattern(int type, int pat, V2 at, float ang, bool sendEvent);
+    void fireWeapon(Player& p, float aim, bool cosmetic);
+    void archerVolley(Player& p, float aim, int dmg, bool cosmetic);
+    void damageEnemy(Enemy& e, int dmg, bool showText);
+    void killEnemy(size_t i);
+    void dropLoot(const Enemy& e);
+    void spawnBag(V2 at, const std::vector<uint16_t>& items);
+    void sendBag(const Bag& b);
+    void gainXp(int amount);
+    void healLocal(int amount);
+    bool giveItem(uint16_t item);
+    Enemy* findEnemy(uint16_t id);
+    void text(V2 at, const std::string& s, V4 col);
+    void effect(V2 at, float r, V4 col, float dur = 0.45f);
+    void sfx(Sfx s, float vol = 1.0f, float pitch = 1.0f);
+    bool moveCircle(V2& pos, V2 delta, float r);
+
+    UdpSocket sock_;
+    NetAddr peer_;
+    Link link_;
+    float sinceHeard_ = 0, sendAcc_ = 0, helloAcc_ = 0, spawnAcc_ = 0, bossTimer_ = 0;
+    uint16_t nextEnemyId_ = 1, nextBagId_ = 1;
+    Rng rng_{12345};
+};
