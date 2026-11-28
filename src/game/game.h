@@ -30,6 +30,7 @@ public:
     void autoJoin(const std::string& ip, int cls);
     void setBot(bool b) { bot_ = b; }
     void debugDungeon(int d) { sim_.debugDungeon(d); }
+    void debugStrong() { sim_.debugStrong = true; }
 
 private:
     enum class Screen { Title, ClassSelect, Connect, Connecting, Play };

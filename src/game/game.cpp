@@ -1,5 +1,7 @@
 #include "game.h"
 
+#include "../engine/log.h"
+
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -360,10 +362,43 @@ SimInput Game::botInput() {
         in.fire = true;
         in.abilityTarget = tgt->pos;
         in.ability = p.mp >= p.maxMp() * 0.9f;
+    } else if (sim_.world.kind == MAP_DUNGEON) {
+        // Breadth-first search over walkable tiles toward the boss room.
+        const World& wd = sim_.world;
+        int sx = int(p.pos.x), sy = int(p.pos.y), tx = int(wd.boss.x), ty = int(wd.boss.y);
+        std::vector<int> prev(size_t(wd.n) * wd.n, -1);
+        std::vector<int> q;
+        q.push_back(wd.idx(sx, sy));
+        prev[wd.idx(sx, sy)] = wd.idx(sx, sy);
+        for (size_t qi = 0; qi < q.size(); ++qi) {
+            int c = q[qi], cx = c % wd.n, cy = c / wd.n;
+            if (cx == tx && cy == ty) break;
+            const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+            for (int k = 0; k < 4; ++k) {
+                int nx = cx + dx[k], ny = cy + dy[k];
+                if (!wd.inside(nx, ny) || wd.blocksWalk(nx, ny)) continue;
+                int ni = wd.idx(nx, ny);
+                if (prev[ni] >= 0) continue;
+                prev[ni] = c;
+                q.push_back(ni);
+            }
+        }
+        int t = wd.idx(tx, ty);
+        if (prev[t] >= 0) {
+            // Walk back to find the step a few tiles ahead of us.
+            std::vector<int> path;
+            for (int c = t; c != prev[c]; c = prev[c]) path.push_back(c);
+            int step = path.empty() ? t : path[std::max(0, int(path.size()) - 2)];
+            V2 goal{step % wd.n + 0.5f, step / wd.n + 0.5f};
+            V2 to{goal.x - p.pos.x, goal.y - p.pos.y};
+            float l = std::hypot(to.x, to.y);
+            if (l > 0.05f) in.move = to * (1.0f / l);
+        }
+        in.aim = p.aim;
     } else {
         if (botT_ <= 0) {
             botT_ = 3;
-            V2 c = sim_.world.kind == MAP_DUNGEON ? sim_.world.boss : sim_.world.boss;
+            V2 c = sim_.world.boss;
             V2 toC{c.x - p.pos.x, c.y - p.pos.y};
             float l = std::hypot(toC.x, toC.y);
             int zone = sim_.world.zoneAt(p.pos.x, p.pos.y);
@@ -394,6 +429,7 @@ SimInput Game::botInput() {
     }
     if (!tgt || best > 7) {
         for (const auto& b : sim_.bags) {
+            if (!sim_.canSee(b)) continue;
             float d = std::hypot(b.pos.x - p.pos.x, b.pos.y - p.pos.y);
             bool useful = false;
             for (int k = 0; k < kInvSize; ++k) useful |= b.items[k] && wants(b.items[k]);
@@ -603,6 +639,17 @@ void Game::tick() {
         else abilityQueued_ = hpQueued_ = mpQueued_ = false;
         if (invOpen_) in.fire = false;
         sim_.update(dt, in);
+        if (sim_.debugStrong) {
+            if (frameNo_ == 2700) sim_.debugKillBoss();
+            if (frameNo_ % 300 == 0) {
+                int vis = 0, own = 0;
+                for (const auto& b : sim_.bags) {
+                    vis += sim_.canSee(b);
+                    own += b.owner == sim_.local;
+                }
+                LOGI("frame %d: bags total=%zu visible=%d mine=%d", frameNo_, sim_.bags.size(), vis, own);
+            }
+        }
         if (sim_.role == Role::Client && sim_.connectionLost) {
             sim_.shutdown();
             status_ = "СВЯЗЬ С ХОСТОМ ПОТЕРЯНА";
@@ -815,6 +862,7 @@ void Game::renderWorld() {
         }
     }
     for (const auto& b : sim_.bags) {
+        if (!sim_.canSee(b)) continue;
         SpriteId s = b.tier == 2 ? SP_BAG_WHITE : b.tier == 1 ? SP_BAG_PURPLE : SP_BAG_BROWN;
         float bob = std::sin(frameNo_ * 0.08f + b.id) * 0.05f;
         V3 base = V3{b.pos.x, layer(b.pos.x, b.pos.y), b.pos.y} - fwd3 * (0.45f - bob);
@@ -1045,7 +1093,8 @@ void Game::renderLoot() {
     float tw = 8 * s + 7 * g;
     float x0 = w * 0.43f - tw * 0.5f, y0 = h * 0.81f;
     r_.rect(x0 - g, y0 - h * 0.05f, tw + 2 * g, s + h * 0.05f + g, kPanel);
-    r_.text(x0, y0 - h * 0.04f, h * 0.024f, "ДОБЫЧА: НАЖМИ, ЧТОБЫ ВЗЯТЬ", kGold);
+    r_.text(x0, y0 - h * 0.04f, h * 0.024f,
+            b->owner >= 0 ? "ЛИЧНАЯ ДОБЫЧА: ВИДИШЬ ТОЛЬКО ТЫ" : "ДОБЫЧА: НАЖМИ, ЧТОБЫ ВЗЯТЬ", kGold);
     for (int k = 0; k < kInvSize; ++k) slot(x0 + k * (s + g), y0, s, b->items[k], b->items[k] ? A_LOOT0 + k : 0, false);
 }
 

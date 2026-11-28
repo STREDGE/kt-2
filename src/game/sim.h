@@ -65,6 +65,7 @@ struct Bag {
     V2 pos;
     uint16_t items[kInvSize] = {};
     uint8_t tier = 0;
+    int8_t owner = -1;  // player index for personal boss loot, -1 = anyone
     float life = 0;
 };
 
@@ -133,6 +134,7 @@ public:
     std::string announce;
     float announceT = 0;
     std::vector<std::string> hostIps;
+    bool debugStrong = false;  // desktop test builds only
 
     bool startHost(uint32_t seed);
     bool startClient(const std::string& ip);
@@ -144,6 +146,7 @@ public:
     Player& me() { return players[local]; }
     Player& partner() { return players[1 - local]; }
     Bag* bagAt(V2 p, float r);
+    bool canSee(const Bag& b) const { return b.owner < 0 || b.owner == local; }
     Portal* portalAt(V2 p, float r);
     void takeFromBag(uint16_t bagId, int slot);
     void dropItem(int invSlot);
@@ -151,6 +154,10 @@ public:
     void enterPortal(uint16_t id);
     void goHub();
     void debugDungeon(int d) { changeMap(MAP_DUNGEON, d, rng_.next()); }
+    void debugKillBoss() {
+        int b = bossIndex();
+        if (b >= 0 && role == Role::Host) killEnemy(size_t(b));
+    }
     int bossIndex() const;
     bool questTarget(V2& out, std::string& name) const;
     std::string mapName() const;
@@ -190,7 +197,8 @@ private:
     void damageEnemy(Enemy& e, int dmg, bool showText);
     void killEnemy(size_t i);
     void dropLoot(const Enemy& e);
-    void spawnBag(V2 at, const std::vector<uint16_t>& items);
+    void spawnBag(V2 at, const std::vector<uint16_t>& items, int owner = -1);
+    std::vector<uint16_t> rollLoot(const Enemy& e, int favourCls);
     void sendBag(const Bag& b);
     void spawnPortal(V2 at, int kind, int dungeon, float life);
     void gainXp(int amount);

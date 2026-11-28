@@ -12,7 +12,7 @@ enum Ev : uint8_t {
 };
 enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
-constexpr uint8_t kVersion = 2;
+constexpr uint8_t kVersion = 3;
 constexpr float kPlayerR = 0.35f;
 
 float angleTo(V2 a, V2 b) { return std::atan2(b.y - a.y, b.x - a.x); }
@@ -705,7 +705,7 @@ void Sim::fireWeapon(const Player& p, float aim, bool cosmetic) {
         b.pierce = wd.pierce;
         b.cosmetic = cosmetic;
         int base = w.dmgMax > 0 ? w.dmgMin + int(rng_.f01() * (w.dmgMax - w.dmgMin + 1)) : 10;
-        b.dmg = int(base * (0.5f + st.att / 50.0f));
+        b.dmg = int(base * (0.5f + st.att / 50.0f)) * (debugStrong ? 40 : 1);
         bullets.push_back(b);
     }
     if (!cosmetic) sfx(c.weapon == WT_BOW || c.weapon == WT_XBOW ? Sfx::Whoosh : Sfx::Shoot, 0.35f, 0.9f + rng_.f01() * 0.2f);
@@ -1013,11 +1013,9 @@ void Sim::killEnemy(size_t i) {
 
 int Sim::localTierBias() const { return 0; }
 
-void Sim::dropLoot(const Enemy& e) {
+std::vector<uint16_t> Sim::rollLoot(const Enemy& e, int favourCls) {
     const EnemyDef& d = enemyDefs()[e.type];
     bool boss = d.boss;
-    float chance = boss ? 1.0f : 0.14f + d.lootTier * 0.05f;
-    if (!rng_.chance(chance)) return;
     std::vector<uint16_t> items;
     int lt = d.lootTier;
     int n = boss ? rng_.irange(4, 6) : rng_.irange(1, 2);
@@ -1026,12 +1024,8 @@ void Sim::dropLoot(const Enemy& e) {
             items.push_back(uint16_t(rng_.chance(0.7f) ? hpPotId() : mpPotId()));
             continue;
         }
-        // Half the gear favours a class that is in play.
         int cls = -1;
-        if (rng_.chance(0.5f)) {
-            const Player& p = players[rng_.irange(0, 1)];
-            if (p.active) cls = p.cls;
-        }
+        if (favourCls >= 0 && rng_.chance(boss ? 0.7f : 0.5f)) cls = favourCls;
         int bonus = boss ? 2 : 0;
         float r = rng_.f01();
         if (r < 0.35f) {
@@ -1055,18 +1049,40 @@ void Sim::dropLoot(const Enemy& e) {
             for (int k = 0; k < pots; ++k) items.push_back(uint16_t(statPotId(rng_.irange(0, ST_COUNT - 1))));
         }
     }
-    for (size_t at = 0; at < items.size(); at += kInvSize) {
-        std::vector<uint16_t> chunk(items.begin() + at, items.begin() + std::min(items.size(), at + kInvSize));
-        spawnBag(e.pos + V2{float(at / kInvSize) * 0.8f, 0}, chunk);
-    }
+    return items;
 }
 
-void Sim::spawnBag(V2 at, const std::vector<uint16_t>& items) {
+void Sim::dropLoot(const Enemy& e) {
+    const EnemyDef& d = enemyDefs()[e.type];
+    auto place = [&](const std::vector<uint16_t>& items, V2 base, int owner) {
+        for (size_t at = 0; at < items.size(); at += kInvSize) {
+            std::vector<uint16_t> chunk(items.begin() + at, items.begin() + std::min(items.size(), at + kInvSize));
+            spawnBag(base + V2{float(at / kInvSize) * 0.8f, 0}, chunk, owner);
+        }
+    };
+    if (d.boss) {
+        // Personal loot: every hero who took part gets their own roll, seen only by them.
+        for (int k = 0; k < 2; ++k) {
+            const Player& p = players[k];
+            if (!p.active || !p.alive || dist(p.pos, e.pos) > 25) continue;
+            place(rollLoot(e, p.cls), e.pos + V2{k == 0 ? -0.5f : 0.5f, 0.3f}, k);
+        }
+        return;
+    }
+    if (!rng_.chance(0.14f + d.lootTier * 0.05f)) return;
+    int favour = -1;
+    const Player& p = players[rng_.irange(0, 1)];
+    if (p.active) favour = p.cls;
+    place(rollLoot(e, favour), e.pos, -1);
+}
+
+void Sim::spawnBag(V2 at, const std::vector<uint16_t>& items, int owner) {
     Bag b;
     b.id = nextBagId_++;
     if (!nextBagId_) nextBagId_ = 1;
     b.pos = at;
-    b.life = 45.0f;
+    b.owner = int8_t(owner);
+    b.life = owner >= 0 ? 90.0f : 45.0f;
     int maxTier = 0;
     bool special = false;
     for (size_t k = 0; k < items.size() && k < kInvSize; ++k) {
@@ -1079,13 +1095,13 @@ void Sim::spawnBag(V2 at, const std::vector<uint16_t>& items) {
     b.tier = uint8_t(special || maxTier >= 10 ? 2 : maxTier >= 6 ? 1 : 0);
     bags.push_back(b);
     sendBag(b);
-    sfx(Sfx::Loot, 0.4f, b.tier == 2 ? 0.7f : 1.0f);
+    if (canSee(b)) sfx(Sfx::Loot, 0.4f, b.tier == 2 ? 0.7f : 1.0f);
 }
 
 void Sim::sendBag(const Bag& b) {
     if (role != Role::Host) return;
     Writer w;
-    w.u8(E_BAG); w.u16(b.id); w.f32(b.pos.x); w.f32(b.pos.y); w.u8(b.tier);
+    w.u8(E_BAG); w.u16(b.id); w.f32(b.pos.x); w.f32(b.pos.y); w.u8(b.tier); w.u8(uint8_t(b.owner));
     for (int k = 0; k < kInvSize; ++k) w.u16(b.items[k]);
     send(w);
 }
@@ -1142,7 +1158,7 @@ void Sim::updateBullets(float dt) {
         if (!dead && b.enemy) {
             if (p.alive && p.active && dist(b.pos, p.pos) < 0.45f) {
                 dead = true;
-                if (p.invulnT <= 0) {
+                if (p.invulnT <= 0 && !debugStrong) {
                     int dmg = std::max(b.dmg * 15 / 100, b.dmg - p.total().def);
                     p.hp -= dmg;
                     p.hurt = 0.2f;
@@ -1192,6 +1208,7 @@ Bag* Sim::bagAt(V2 p, float r) {
     Bag* best = nullptr;
     float bd = r;
     for (auto& b : bags) {
+        if (!canSee(b)) continue;
         float d = dist(b.pos, p);
         if (d < bd) { bd = d; best = &b; }
     }
@@ -1218,7 +1235,7 @@ void Sim::takeFromBag(uint16_t bagId, int slot) {
     Bag* b = nullptr;
     for (auto& x : bags)
         if (x.id == bagId) b = &x;
-    if (!b || slot < 0 || slot >= kInvSize || !b->items[slot]) return;
+    if (!b || !canSee(*b) || slot < 0 || slot >= kInvSize || !b->items[slot]) return;
     uint16_t item = b->items[slot];
     Player& p = me();
     const ItemDef& d = itemDef(item);
@@ -1496,6 +1513,7 @@ void Sim::handleEvent(Reader& r) {
             b.pos.x = r.f32();
             b.pos.y = r.f32();
             b.tier = r.u8();
+            b.owner = int8_t(r.u8());
             for (int k = 0; k < kInvSize; ++k) b.items[k] = r.u16();
             b.life = 45;
             if (r.bad) break;
@@ -1553,7 +1571,7 @@ void Sim::handleEvent(Reader& r) {
             uint16_t item = r.u16();
             if (role != Role::Host || slot >= kInvSize) break;
             for (auto& b : bags)
-                if (b.id == bagId && b.items[slot] == item && item) {
+                if (b.id == bagId && b.items[slot] == item && item && (b.owner < 0 || b.owner == 1)) {
                     b.items[slot] = 0;
                     Writer w;
                     w.u8(E_GIVE); w.u16(item);
