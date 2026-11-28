@@ -33,13 +33,7 @@ int tileTex(uint8_t t, int x, int y) {
     }
 }
 
-float tileHeight(uint8_t t) {
-    if (t == T_DEEP) return -0.18f;
-    if (t == T_SHALLOW) return -0.08f;
-    if (t == T_LAVA) return -0.06f;
-    if (t == T_WALL) return 1.1f;
-    return 0.0f;
-}
+float tileHeight(uint8_t t) { return t == T_WALL ? 1.0f : 0.0f; }
 
 bool isTailscale(const std::string& ip) {
     unsigned a = 0, b = 0;
@@ -309,22 +303,36 @@ SimInput Game::botInput() {
     if (botLootT_ <= 0) {
         botLootT_ = 0.4f;
         if (Bag* b = sim_.bagAt(p.pos, 0.9f)) {
-            for (int k = 0; k < kInvSize; ++k)
-                if (b->items[k]) { sim_.takeFromBag(b->id, k); break; }
+            for (int k = 0; k < kInvSize; ++k) {
+                uint16_t it = b->items[k];
+                if (!it) continue;
+                const ItemDef& d = itemDef(it);
+                int s = slotForKind(d.kind);
+                bool want = d.kind == IK_HPPOT || d.kind == IK_MPPOT ||
+                            (s >= 0 && canEquip(p.cls, it, s) && d.tier > itemDef(p.equip[s]).tier);
+                if (want) { sim_.takeFromBag(b->id, k); break; }
+            }
         }
         for (int k = 0; k < kInvSize; ++k) {
             uint16_t it = p.inv[k];
             if (!it) continue;
             int s = slotForKind(itemDef(it).kind);
             if (s >= 0 && canEquip(p.cls, it, s) && itemDef(it).tier > itemDef(p.equip[s]).tier) sim_.useInvItem(k);
-            else if (s >= 0) sim_.dropItem(k);
         }
     }
     // Head for nearby bags.
     if (!tgt || best > 7) {
         for (const auto& b : sim_.bags) {
             float d = std::hypot(b.pos.x - p.pos.x, b.pos.y - p.pos.y);
-            if (d < 8 && d > 0.3f) { in.move = V2{b.pos.x - p.pos.x, b.pos.y - p.pos.y} * (1.0f / d); break; }
+            bool useful = false;
+            for (int k = 0; k < kInvSize; ++k) {
+                uint16_t it = b.items[k];
+                if (!it) continue;
+                const ItemDef& idf = itemDef(it);
+                int s = slotForKind(idf.kind);
+                useful |= idf.kind == IK_HPPOT || (s >= 0 && canEquip(p.cls, it, s) && idf.tier > itemDef(p.equip[s]).tier);
+            }
+            if (useful && d < 8 && d > 0.3f) { in.move = V2{b.pos.x - p.pos.x, b.pos.y - p.pos.y} * (1.0f / d); break; }
         }
     }
     return in;
@@ -561,13 +569,19 @@ void Game::renderWorld() {
     if (!p.active) want = {sim_.world.spawn.x, 0, sim_.world.spawn.y};
     camTarget_ = lerp3(camTarget_, want, 0.2f);
     float aspect = w / h;
-    float dist = camDist_ * (aspect < 1.2f ? 1.25f : 1.0f);
+    // Straight-down perspective: everything at ground level gets one uniform, integer pixel scale,
+    // only tall things (walls) show depth.
+    const float fov = 45 * DEG;
+    float tilesTall = aspect < 1.2f ? 20.0f : 15.0f;
+    float tilePx = std::max(8.0f, std::floor(h / tilesTall / 8.0f) * 8.0f);
+    float dist = h / (2.0f * std::tan(fov * 0.5f) * tilePx);
     V3 fwd3{std::sin(yaw_), 0, -std::cos(yaw_)};
     camRight_ = {std::cos(yaw_), 0, std::sin(yaw_)};
-    camPos_ = camTarget_ - fwd3 * (dist * std::cos(pitch_)) + V3{0, dist * std::sin(pitch_), 0};
-    camUpB_ = fwd3 * std::sin(pitch_) + V3{0, std::cos(pitch_), 0};
-    M4 view = lookAt(camPos_, camTarget_, V3{0, 1, 0});
-    M4 proj = perspective(45 * DEG, aspect, 0.1f, 120.0f);
+    camFwd_ = fwd3;
+    camPos_ = camTarget_ + V3{0, dist, 0};
+    camUpB_ = fwd3;
+    M4 view = lookAt(camPos_, camTarget_, fwd3);
+    M4 proj = perspective(fov, aspect, 0.5f, dist + 10.0f);
     vp_ = proj * view;
     r_.setCamera(view, proj, camPos_);
 
@@ -578,30 +592,37 @@ void Game::renderWorld() {
 
     std::vector<TexVert> spr;
     std::vector<Point3D> shadows, glow;
+    // Flat sprites are lifted slightly by screen position so lower ones overlap higher ones.
+    auto layer = [&](float x, float z) {
+        float down = -((x - camTarget_.x) * fwd3.x + (z - camTarget_.z) * fwd3.z);
+        return 0.03f + 0.2f * clampf(0.5f + down / 40.0f, 0, 1);
+    };
     const World& wd = sim_.world;
-    int cx = int(camTarget_.x), cz = int(camTarget_.z), R = 22;
+    int cx = int(camTarget_.x), cz = int(camTarget_.z), R = 18;
     for (int y = cz - R; y <= cz + R; ++y)
         for (int x = cx - R; x <= cx + R; ++x) {
             if (!wd.inside(x, y)) continue;
             uint8_t d = wd.deco[wd.idx(x, y)];
             if (!d) continue;
-            V3 base{x + 0.5f, 0, y + 0.5f};
+            float fx = x + 0.5f, fz = y + 0.5f;
+            V3 base = V3{fx, layer(fx, fz), fz} - fwd3 * 0.45f;
             switch (d) {
-                case D_TREE: billboard(spr, base, 2.0f, 2.0f, SP_TREE, false, kWhite); break;
-                case D_PINE: billboard(spr, base, 2.2f, 2.2f, SP_PINE, false, kWhite); break;
+                case D_TREE: billboard(spr, base, 1.9f, 1.9f, SP_TREE, false, kWhite); break;
+                case D_PINE: billboard(spr, base, 2.0f, 2.0f, SP_PINE, false, kWhite); break;
                 case D_ROCK: billboard(spr, base, 1.25f, 1.25f, SP_ROCK, false, kWhite); break;
                 case D_BUSH: billboard(spr, base, 1.0f, 1.0f, SP_BUSH, false, kWhite); break;
                 case D_FLOWER: billboard(spr, base, 0.8f, 0.8f, SP_FLOWER, false, kWhite); break;
                 default: break;
             }
             if (d == D_TREE || d == D_PINE)
-                shadows.push_back({V3{x + 0.5f, 0.02f, y + 0.5f}, V4{0, 0, 0, 0.35f}, 1.1f});
+                shadows.push_back({V3{fx, 0.01f, fz}, V4{0, 0, 0, 0.3f}, 0.9f});
         }
     for (const auto& b : sim_.bags) {
         SpriteId s = b.tier == 2 ? SP_BAG_WHITE : b.tier == 1 ? SP_BAG_PURPLE : SP_BAG_BROWN;
         float bob = std::sin(frameNo_ * 0.08f + b.id) * 0.05f;
-        billboard(spr, V3{b.pos.x, 0.05f + bob, b.pos.y}, 1.0f, 1.0f, s, false, kWhite);
-        shadows.push_back({V3{b.pos.x, 0.02f, b.pos.y}, V4{0, 0, 0, 0.3f}, 0.6f});
+        V3 base = V3{b.pos.x, layer(b.pos.x, b.pos.y), b.pos.y} - fwd3 * (0.45f - bob);
+        billboard(spr, base, 1.0f, 1.0f, s, false, kWhite);
+        shadows.push_back({V3{b.pos.x, 0.01f, b.pos.y}, V4{0, 0, 0, 0.3f}, 0.5f});
     }
     const auto& defs = enemyDefs();
     for (const auto& e : sim_.enemies) {
@@ -609,9 +630,9 @@ void Game::renderWorld() {
         int frame = int(e.t * 3 + e.id) % 2;
         V4 col = e.flash > 0 ? V4{3, 3, 3, 1} : e.stun > 0 ? V4{0.6f, 0.7f, 1.4f, 1} : kWhite;
         float sz = d.size * 1.25f;
-        bool flip = e.faceLeft;
-        billboard(spr, V3{e.pos.x, 0, e.pos.y}, sz, sz, SpriteId(d.spr + frame), flip, col);
-        shadows.push_back({V3{e.pos.x, 0.02f, e.pos.y}, V4{0, 0, 0, 0.35f}, d.size * 0.6f});
+        V3 base = V3{e.pos.x, layer(e.pos.x, e.pos.y), e.pos.y} - fwd3 * (sz * 0.3f);
+        billboard(spr, base, sz, sz, SpriteId(d.spr + frame), e.faceLeft, col);
+        shadows.push_back({V3{e.pos.x, 0.01f, e.pos.y}, V4{0, 0, 0, 0.35f}, d.size * 0.55f});
     }
     for (int i = 0; i < 2; ++i) {
         const Player& pl = sim_.players[i];
@@ -621,16 +642,17 @@ void Game::renderWorld() {
         V2 ad{std::cos(pl.aim), std::sin(pl.aim)};
         bool flip = ad.x * camRight_.x + ad.y * camRight_.z < 0;
         V4 col = pl.hurt > 0 ? V4{2.5f, 0.6f, 0.6f, 1} : kWhite;
-        float bob = pl.moving ? std::fabs(std::sin(pl.animT * 10)) * 0.05f : 0.0f;
-        billboard(spr, V3{pl.pos.x, bob, pl.pos.y}, 1.25f, 1.25f, SpriteId(c.sprite + frame), flip, col);
-        shadows.push_back({V3{pl.pos.x, 0.02f, pl.pos.y}, V4{0, 0, 0, 0.35f}, 0.6f});
+        float bob = pl.moving ? std::fabs(std::sin(pl.animT * 10)) * 0.06f : 0.0f;
+        V3 base = V3{pl.pos.x, layer(pl.pos.x, pl.pos.y) + 0.01f, pl.pos.y} - fwd3 * (0.4f - bob);
+        billboard(spr, base, 1.25f, 1.25f, SpriteId(c.sprite + frame), flip, col);
+        shadows.push_back({V3{pl.pos.x, 0.01f, pl.pos.y}, V4{0, 0, 0, 0.35f}, 0.5f});
     }
     for (const auto& b : sim_.bullets) {
-        rotatedSprite(spr, V3{b.pos.x, 0.45f, b.pos.y}, b.size * 1.25f, SpriteId(b.spr), b.vel, kWhite);
+        rotatedSprite(spr, V3{b.pos.x, 0.4f, b.pos.y}, b.size * 1.25f, SpriteId(b.spr), b.vel, kWhite);
         if (b.enemy) {
             static const V4 gc[4] = {{1, 0.4f, 0.2f, 0.5f}, {0.8f, 0.3f, 1, 0.5f}, {0.4f, 1, 0.4f, 0.5f}, {1, 0.8f, 0.3f, 0.5f}};
             int gi = b.spr == SP_P_ORB_P ? 1 : b.spr == SP_P_ORB_G ? 2 : b.spr == SP_P_ORB_Y ? 3 : 0;
-            glow.push_back({V3{b.pos.x, 0.45f, b.pos.y}, gc[gi], 0.5f});
+            glow.push_back({V3{b.pos.x, 0.41f, b.pos.y}, gc[gi], 0.5f});
         }
     }
     r_.drawPoints(shadows, false);
@@ -640,7 +662,7 @@ void Game::renderWorld() {
         float rad = e.radius * (0.3f + 0.7f * k);
         for (int i = 0; i < 40; ++i) {
             float a = i * 2 * PI / 40;
-            glow.push_back({V3{e.pos.x + std::cos(a) * rad, 0.3f, e.pos.y + std::sin(a) * rad},
+            glow.push_back({V3{e.pos.x + std::cos(a) * rad, 0.42f, e.pos.y + std::sin(a) * rad},
                             V4{e.col.x, e.col.y, e.col.z, (1 - k) * 0.9f}, 0.22f});
         }
     }
@@ -793,9 +815,9 @@ void Game::renderLoot() {
     Bag* b = sim_.bagAt(p.pos, 0.9f);
     if (!b) return;
     float w = float(r_.width()), h = float(r_.height());
-    float s = h * 0.085f, g = s * 0.12f;
+    float s = h * 0.075f, g = s * 0.12f;
     float tw = 8 * s + 7 * g;
-    float x0 = w * 0.5f - tw * 0.5f, y0 = h * 0.8f;
+    float x0 = w * 0.43f - tw * 0.5f, y0 = h * 0.81f;
     r_.rect(x0 - g, y0 - h * 0.05f, tw + 2 * g, s + h * 0.05f + g, kPanel);
     r_.text(x0, y0 - h * 0.04f, h * 0.024f, "ДОБЫЧА: НАЖМИ, ЧТОБЫ ВЗЯТЬ", kGold);
     for (int k = 0; k < kInvSize; ++k) slot(x0 + k * (s + g), y0, s, b->items[k], b->items[k] ? A_LOOT0 + k : 0, false);
@@ -901,14 +923,14 @@ void Game::renderHud() {
     // World-space overlays: damage numbers, enemy health, partner tag.
     for (const auto& t : sim_.texts) {
         float sx, sy;
-        if (!worldToScreen(V3{t.pos.x, 1.3f + t.t * 1.2f, t.pos.y}, sx, sy)) continue;
+        if (!worldToScreen(V3{t.pos.x, 0.5f, t.pos.y} + camFwd_ * (1.0f + t.t * 1.2f), sx, sy)) continue;
         float a = 1.0f - std::max(0.0f, t.t - 0.6f) / 0.3f;
         shadowText(sx, sy, h * 0.026f, t.s, V4{t.col.x, t.col.y, t.col.z, a}, Align::Center);
     }
     for (const auto& e : sim_.enemies) {
         if (e.type == EN_BOSS || e.hpFrac >= 0.999f) continue;
         float sx, sy;
-        if (!worldToScreen(V3{e.pos.x, 0, e.pos.y}, sx, sy)) continue;
+        if (!worldToScreen(V3{e.pos.x, 0.3f, e.pos.y} - camFwd_ * (enemyDefs()[e.type].size * 0.3f), sx, sy)) continue;
         float bw = h * 0.05f;
         r_.rect(sx - bw * 0.5f, sy + 4, bw, h * 0.008f, V4{0, 0, 0, 0.7f});
         r_.rect(sx - bw * 0.5f, sy + 4, bw * e.hpFrac, h * 0.008f, V4{0.9f, 0.2f, 0.2f, 1});
@@ -916,7 +938,7 @@ void Game::renderHud() {
     Player& o = sim_.partner();
     if (o.active && o.alive) {
         float sx, sy;
-        if (worldToScreen(V3{o.pos.x, 1.6f, o.pos.y}, sx, sy))
+        if (worldToScreen(V3{o.pos.x, 0.5f, o.pos.y} + camFwd_ * 1.2f, sx, sy))
             shadowText(sx, sy - h * 0.03f, h * 0.022f, "НАПАРНИК", V4{0.5f, 1, 1, 1}, Align::Center);
     }
 

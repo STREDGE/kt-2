@@ -95,7 +95,7 @@ private:
     GLuint minimap_ = 0;
     bool meshesBuilt_ = false;
 
-    float yaw_ = 0, pitch_ = 52 * DEG, camDist_ = 11.5f;
+    float yaw_ = 0;
     V3 camTarget_, camPos_, camRight_, camFwd_, camUpB_;
     M4 vp_ = M4::identity();
 
