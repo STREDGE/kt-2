@@ -28,6 +28,10 @@ const AbilityInfo kAbil[AB_COUNT] = {
     {"ЗАРЯД", SP_I_BOMB, 200, 80, 50, 6},    {"ШЕСТЕРНЯ", SP_I_GEAR, 30, 15, 50, 5},
     {"ДУДКА", SP_I_PIPE, 20, 3, 45, 5},      {"ТОТЕМ", SP_I_TOTEM, 40, 18, 45, 5},
 };
+// Balance: chance that the Archer gains +1 DEF on a level up. The class table only fixes the range
+// (0 or 1 per level, 0-19 in total by level 20), the exact chance is a tuning knob.
+constexpr float kArcherDefPerLevelChance = 0.5f;
+
 const char* kArmorNoun[AT_COUNT] = {"РЯСА", "КУРТКА", "ЛАТЫ"};
 const SpriteId kArmorIcon[AT_COUNT] = {SP_I_ROBE, SP_I_LEATHER, SP_I_PLATE};
 
@@ -68,8 +72,12 @@ std::vector<ClassDef> buildClasses() {
         mk(110, 140, 12, 0, 10, 12, 8, 12), mk(20, 12, 2, 0, 1, 2, 1, 1), -1);
     set(CL_DRUID, "ДРУИД", "КОРНИ", "ОПУТЫВАЕТ ВРАГОВ НА МЕСТЕ", WT_STAFF, AB_ROOTS, AT_ROBE,
         mk(120, 130, 11, 0, 11, 11, 10, 12), mk(22, 11, 2, 0, 1, 1, 1, 2), CL_MAGE);
-    set(CL_ARCHER, "ЛУЧНИК", "ЗАЛП", "СТРЕЛЫ НАСКВОЗЬ, ВЕЕР СТРЕЛ", WT_BOW, AB_VOLLEY, AT_LEATHER,
-        mk(130, 100, 13, 0, 12, 12, 10, 10), mk(24, 8, 2, 0, 1, 2, 1, 1), -1);
+    // Archer (Стрелок): bow, quiver, leather armour, ring. Level 1 stats, per-level gains and the
+    // caps reachable with stat potions follow the class table exactly.
+    set(CL_ARCHER, "СТРЕЛОК", "ЗАЛП", "СТРЕЛЫ НАСКВОЗЬ, ВЕЕР СТРЕЛ", WT_BOW, AB_VOLLEY, AT_LEATHER,
+        mk(150, 100, 17, 0, 22, 15, 5, 15), mk(25, 5, 2, 0, 1, 1, 1, 1), -1);
+    c[CL_ARCHER].maxStats = mk(750, 300, 75, 25, 55, 50, 40, 50);
+    c[CL_ARCHER].defPerLevelChance = kArcherDefPerLevelChance;
     set(CL_RANGER, "СЛЕДОПЫТ", "КАПКАН", "СТАВИТ ВЗРЫВНОЙ КАПКАН", WT_BOW, AB_TRAP, AT_LEATHER,
         mk(130, 110, 13, 0, 12, 11, 10, 11), mk(24, 9, 2, 0, 1, 1, 1, 1), CL_ARCHER);
     set(CL_KNIGHT, "РЫЦАРЬ", "УДАР ЩИТОМ", "КРЕПКИЙ, ОГЛУШАЕТ ВРАГОВ", WT_SWORD, AB_SHIELDBASH, AT_PLATE,
@@ -204,6 +212,19 @@ ItemTable buildItems() {
         d.cat = IC_STATPOT; d.sub = s; d.icon = SP_I_STATPOT;
         d.note = s < 2 ? "+5 НАВСЕГДА" : "+1 НАВСЕГДА";
         it.push_back(d);
+    }
+
+    // Items added after the original table go last so saved item ids stay valid.
+    {
+        // Double-shot bow (UT): two arrows at -4.5 and +4.5 degrees from the aim, each piercing, 18.5 tiles/s
+        // for 420 ms (7.77 tiles), volleys 1.25x as often as the base attack rate, +7% experience.
+        ItemDef d = weapon("ЛУК С ДВОЙНЫМ ВЫСТРЕЛОМ", WT_BOW, 6, 75, 95, 2, 9, SP_P_ARROW_UT, "ДВЕ СТРЕЛЫ НАСКВОЗЬ");
+        d.icon = SP_I_BOW_UT;
+        d.projSpeed = 18.5f;
+        d.projLife = 0.42f;
+        d.rateMul = 1.25f;
+        d.xpBonus = 7;
+        uniq(EN_THORNLORD, d);
     }
     return t;
 }

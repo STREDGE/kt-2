@@ -50,6 +50,10 @@ struct ItemDef {
     int shots = 0;      // weapon override, 0 = weapon default
     float spread = 0;   // degrees between shots when overriding
     SpriteId proj = SP_COUNT;
+    float projSpeed = 0;  // tiles/s, 0 = weapon default
+    float projLife = 0;   // seconds, 0 = weapon default
+    float rateMul = 0;    // attack (volley) rate multiplier, 0 = weapon default
+    int xpBonus = 0;      // % bonus to experience gained while equipped
     int power = 0, mpCost = 0;
     Stats bonus;
     std::string note;
@@ -61,6 +65,7 @@ struct ClassDef {
     AbilityKind ability;
     ArmorType armor;
     Stats base, perLevel, maxStats;
+    float defPerLevelChance = 0;  // chance of an extra +1 DEF on level up (on top of perLevel.def)
     int unlockFrom;  // -1 = available from the start
     int unlockLevel;
     SpriteId sprite;

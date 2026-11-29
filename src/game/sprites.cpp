@@ -1,5 +1,7 @@
 #include "sprites.h"
 
+#include "png_art.h"
+
 #include <cstring>
 #include <vector>
 
@@ -342,6 +344,23 @@ void Atlas::build() {
             }
         sprite[art.id] = {float(cx) / kAtlasSize, float(cy) / kAtlasSize, float(cx + 18) / kAtlasSize,
                           float(cy + 18) / kAtlasSize};
+    }
+    // Full-colour 32x32 PNG sprites (assets/sprites) in their own row below the large sprites.
+    struct PngArt {
+        SpriteId id;
+        const unsigned char* rgba;
+    };
+    const PngArt pngArt[] = {{SP_I_BOW_UT, kDoubleShotBowPng}, {SP_P_ARROW_UT, kDoubleShotArrowPng}};
+    int py0 = by0 + 22;
+    for (size_t i = 0; i < sizeof(pngArt) / sizeof(pngArt[0]); ++i) {
+        int cx = 4 + int(i) * (kPngArtSize + 4), cy = py0;
+        for (int y = 0; y < kPngArtSize; ++y)
+            for (int x = 0; x < kPngArtSize; ++x) {
+                const unsigned char* s = pngArt[i].rgba + (size_t(y) * kPngArtSize + x) * 4;
+                if (s[3]) setPx(px, cx + x, cy + y, s[0], s[1], s[2], s[3]);
+            }
+        sprite[pngArt[i].id] = {float(cx) / kAtlasSize, float(cy) / kAtlasSize, float(cx + kPngArtSize) / kAtlasSize,
+                                float(cy + kPngArtSize) / kAtlasSize};
     }
     tex = createTextureRGBA(kAtlasSize, kAtlasSize, px.data(), true);
 }

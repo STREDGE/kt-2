@@ -385,13 +385,22 @@ void Sim::updateLocal(float dt, const SimInput& in) {
     }
 
     p.fireCd -= dt;
-    if (in.fire && world.kind != MAP_HUB) {
+    bool firing = in.fire && world.kind != MAP_HUB;
+    // While the trigger is released the cooldown only runs down to zero, so no burst builds up.
+    if (!firing) p.fireCd = std::max(0.0f, p.fireCd);
+    if (firing) {
         p.aim = in.aim;
         if (p.fireCd <= 0) {
             const WeaponDef& wd = weaponDef(c.weapon);
-            float rate = (1.5f + 6.5f * std::min(st.dex, 75) / 75.0f + std::max(0, st.dex - 75) * 0.03f) * wd.rateMul;
+            const ItemDef& wi = itemDef(p.equip[ES_WEAPON]);
+            // Base attacks per second from DEX, times the weapon's multiplier. For multi-shot weapons this is the
+            // volley rate: every shot of a volley leaves at once.
+            float rate = (1.5f + 6.5f * std::min(st.dex, 75) / 75.0f + std::max(0, st.dex - 75) * 0.03f) *
+                         (wi.rateMul > 0 ? wi.rateMul : wd.rateMul);
             if (p.songT > 0) rate *= 1.0f + p.songPct / 100.0f;
-            p.fireCd = 1.0f / rate;
+            // Keep the part of the frame that overshot the cooldown: otherwise the interval is rounded up to whole
+            // frames and the real rate drops (e.g. 7.29 volleys/s would become 6.67 at 60 FPS).
+            p.fireCd = std::max(0.0f, p.fireCd + 1.0f / rate);
             fireWeapon(p, p.aim, false);
             p.atkT = 0.18f;
             Writer w;
@@ -698,8 +707,8 @@ void Sim::fireWeapon(const Player& p, float aim, bool cosmetic) {
         V2 d2{std::cos(a), std::sin(a)};
         Bullet b;
         b.pos = p.pos + dir * 0.3f + side * (k * gap);
-        b.vel = d2 * wd.speed;
-        b.life = b.maxLife = wd.life;
+        b.vel = d2 * (w.projSpeed > 0 ? w.projSpeed : wd.speed);
+        b.life = b.maxLife = w.projLife > 0 ? w.projLife : wd.life;
         b.spr = uint8_t(proj);
         b.size = wd.size;
         b.pierce = wd.pierce;
@@ -1125,6 +1134,16 @@ void Sim::spawnPortal(V2 at, int kind, int dungeon, float life) {
 void Sim::gainXp(int amount) {
     Player& p = me();
     if (!p.alive) return;
+    int bonus = 0;
+    for (int k = 0; k < ES_COUNT; ++k)
+        if (p.equip[k]) bonus += itemDef(p.equip[k]).xpBonus;
+    if (bonus) {
+        // Percentage bonuses keep their fractional part so small kills still add up.
+        float exact = amount * (100 + bonus) / 100.0f + p.xpCarry;
+        amount = int(exact);
+        p.xpCarry = exact - amount;
+    }
+    if (amount <= 0) return;
     p.totalXp += amount;
     if (p.level >= kMaxLevel) return;
     p.xp += amount;
@@ -1133,8 +1152,11 @@ void Sim::gainXp(int amount) {
     while (p.level < kMaxLevel && p.xp >= xpForLevel(p.level)) {
         p.xp -= xpForLevel(p.level);
         p.level++;
-        for (int k = 0; k < ST_COUNT; ++k)
-            p.stats.at(k) = std::min(c.maxStats.get(k), p.stats.get(k) + c.perLevel.get(k));
+        for (int k = 0; k < ST_COUNT; ++k) {
+            int add = c.perLevel.get(k);
+            if (k == ST_DEF && c.defPerLevelChance > 0 && rng_.chance(c.defPerLevelChance)) ++add;
+            p.stats.at(k) = std::min(c.maxStats.get(k), p.stats.get(k) + add);
+        }
         p.hp = p.maxHp();
         p.mp = float(p.maxMp());
         text(p.pos + V2{0, -1.2f}, "УРОВЕНЬ " + std::to_string(p.level) + "!", V4{1, 0.9f, 0.3f, 1});
@@ -1151,13 +1173,17 @@ void Sim::updateBullets(float dt) {
     for (size_t i = 0; i < bullets.size();) {
         Bullet& b = bullets[i];
         bool dead = false;
+        // The last step is cut to the remaining lifetime so a projectile flies exactly speed * life tiles.
+        float step = std::min(dt, std::max(0.0f, b.life));
         if (b.angVel != 0) {
-            float c = std::cos(b.angVel * dt), s = std::sin(b.angVel * dt);
+            float c = std::cos(b.angVel * step), s = std::sin(b.angVel * step);
             b.vel = {b.vel.x * c - b.vel.y * s, b.vel.x * s + b.vel.y * c};
         }
-        b.pos = b.pos + b.vel * dt;
+        V2 from = b.pos;
+        b.pos = b.pos + b.vel * step;
         b.life -= dt;
-        if (b.life <= 0 || world.blocksShot(int(std::floor(b.pos.x)), int(std::floor(b.pos.y)))) dead = true;
+        bool expired = b.life <= 0;
+        if (world.blocksShot(int(std::floor(b.pos.x)), int(std::floor(b.pos.y)))) dead = true;
         if (!dead && b.enemy) {
             if (p.alive && p.active && dist(b.pos, p.pos) < 0.45f) {
                 dead = true;
@@ -1177,30 +1203,52 @@ void Sim::updateBullets(float dt) {
                 }
             }
         } else if (!dead) {
-            for (size_t k = 0; k < enemies.size(); ++k) {
-                Enemy& e = enemies[k];
-                float r = 0.3f + enemyDefs()[e.type].size * 0.35f;
-                if (dist(b.pos, e.pos) > r) continue;
-                bool already = false;
-                for (uint16_t h : b.hit) already |= h == e.id;
-                if (already) continue;
-                b.hit.push_back(e.id);
-                if (!b.cosmetic) {
-                    hitEnemy(e, b.dmg, true);
-                    if (role == Role::Host && e.hp <= 0) {
-                        killEnemy(k);
-                        if (!b.pierce) dead = true;
-                        break;
-                    }
-                }
-                if (!b.pierce) { dead = true; break; }
-            }
+            bulletHitsEnemies(b, from, b.pos, dead);
         }
+        if (expired) dead = true;
         if (dead) {
             bullets[i] = bullets.back();
             bullets.pop_back();
         } else {
             ++i;
+        }
+    }
+}
+
+// Player projectiles test the whole segment travelled this step, so fast arrows cannot skip over a target.
+// Each projectile keeps its own list of enemies it already struck: a piercing shot hits every enemy once,
+// and enemies are hit in the order the shot reaches them.
+void Sim::bulletHitsEnemies(Bullet& b, V2 from, V2 to, bool& dead) {
+    V2 seg = to - from;
+    float len2 = seg.x * seg.x + seg.y * seg.y;
+    struct Cand {
+        float t;
+        uint16_t id;
+    };
+    std::vector<Cand> cands;
+    for (const Enemy& e : enemies) {
+        if (std::find(b.hit.begin(), b.hit.end(), e.id) != b.hit.end()) continue;
+        float r = 0.3f + enemyDefs()[e.type].size * 0.35f;
+        V2 rel = e.pos - from;
+        float t = len2 > 0 ? clampf((rel.x * seg.x + rel.y * seg.y) / len2, 0.0f, 1.0f) : 0.0f;
+        if (dist(from + seg * t, e.pos) > r) continue;
+        cands.push_back({t, e.id});
+    }
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& c) { return a.t < c.t; });
+    for (const Cand& c : cands) {
+        b.hit.push_back(c.id);
+        if (!b.cosmetic) {
+            for (size_t k = 0; k < enemies.size(); ++k) {
+                if (enemies[k].id != c.id) continue;
+                hitEnemy(enemies[k], b.dmg, true);  // defence is applied to every hit separately
+                if (role == Role::Host && enemies[k].hp <= 0) killEnemy(k);
+                break;
+            }
+        }
+        if (!b.pierce) {
+            b.pos = from + seg * c.t;
+            dead = true;
+            break;
         }
     }
 }

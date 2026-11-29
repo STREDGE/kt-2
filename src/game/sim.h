@@ -19,6 +19,7 @@ struct Player {
     bool moving = false;
     float animT = 0, atkT = 0;
     int level = 1, xp = 0;
+    float xpCarry = 0;  // fractional experience left over from % bonuses
     int totalXp = 0, kills = 0, bossKills = 0, dungeons = 0;
     int hp = 0;
     float mp = 0;
@@ -210,6 +211,7 @@ private:
     void say(const std::string& s);
     void sfx(Sfx s, float vol = 1.0f, float pitch = 1.0f);
     bool moveCircle(V2& pos, V2 delta, float r);
+    void bulletHitsEnemies(Bullet& b, V2 from, V2 to, bool& dead);
     int localTierBias() const;
 
     UdpSocket sock_;

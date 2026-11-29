@@ -1138,6 +1138,13 @@ void Game::renderInventory() {
         else if (d.cat <= IC_RING && d.cat != IC_NONE) line("УРОВЕНЬ T" + std::to_string(d.tier), kGray);
         if (d.dmgMax) line("УРОН " + std::to_string(d.dmgMin) + "-" + std::to_string(d.dmgMax), kWhite);
         if (d.shots > 1) line("ВЫСТРЕЛОВ: " + std::to_string(d.shots), kWhite);
+        if (d.rateMul > 0) line("ТЕМП АТАКИ +" + std::to_string(int(std::lround(d.rateMul * 100 - 100))) + "%", kWhite);
+        if (d.projSpeed > 0 && d.projLife > 0) {
+            int r100 = int(std::lround(d.projSpeed * d.projLife * 100));
+            std::string frac = std::to_string(r100 % 100);
+            line("ДАЛЬНОСТЬ " + std::to_string(r100 / 100) + "." + (frac.size() < 2 ? "0" : "") + frac, kWhite);
+        }
+        if (d.xpBonus) line("ОПЫТ +" + std::to_string(d.xpBonus) + "%", kWhite);
         if (d.cat == IC_ABILITY) line("СИЛА " + std::to_string(d.power) + "  МАНА " + std::to_string(d.mpCost), kWhite);
         for (int k = 0; k < ST_COUNT; ++k)
             if (d.bonus.get(k)) line(std::string(statName(k)) + " +" + std::to_string(d.bonus.get(k)), kWhite);
