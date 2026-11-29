@@ -2,6 +2,7 @@
 
 #include "../engine/log.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -139,6 +140,7 @@ void Game::key(GKey k, bool down) {
         case GKey::MpPot: mpQueued_ = true; break;
         case GKey::Inventory: if (screen_ == Screen::Play) taps_.push_back(A_INV); break;
         case GKey::Hub: if (screen_ == Screen::Play) taps_.push_back(A_HUB); break;
+        case GKey::Dev: if (dev_ && screen_ == Screen::Play) taps_.push_back(A_DEV); break;
         case GKey::Enter: if (screen_ == Screen::Play) taps_.push_back(sim_.world.kind == MAP_HUB && !sim_.portalAt(sim_.me().pos, 1.2f) ? A_VAULT : A_ENTER); break;
         case GKey::Backspace: if (screen_ == Screen::Connect) taps_.push_back(A_KEYDEL); break;
         case GKey::Confirm:
@@ -149,7 +151,8 @@ void Game::key(GKey k, bool down) {
         case GKey::Down: if (screen_ == Screen::Title) menuCursor_ = (menuCursor_ + 1) % 3; break;
         case GKey::Back:
             if (screen_ == Screen::Play) {
-                if (invOpen_) invOpen_ = false;
+                if (devOpen_) devOpen_ = false;
+                else if (invOpen_) invOpen_ = false;
                 else taps_.push_back(A_PAUSE);
             } else if (screen_ == Screen::Title) {
                 backFlag_ = true;
@@ -201,7 +204,7 @@ void Game::touch(int id, float x, float y, TouchAction a) {
             touches_[id] = t;
             return;
         }
-    if (screen_ == Screen::Play && !paused_ && sim_.me().alive) {
+    if (screen_ == Screen::Play && !paused_ && !devOpen_ && sim_.me().alive) {
         float w = float(r_.width());
         if (x < w * 0.45f) t.role = 1;
         else if (!invOpen_) t.role = 2;
@@ -482,6 +485,10 @@ void Game::doAction(int a) {
         saveAccount();
         return;
     }
+    if (a >= A_DEV && a < A_END) {
+        devCommand(a);
+        return;
+    }
     if (a >= A_EQSLOT0 && a < A_EQSLOT0 + ES_COUNT) return;
     if (a >= A_INVSLOT0 && a < A_INVSLOT0 + 8) {
         int k = a - A_INVSLOT0;
@@ -560,7 +567,8 @@ void Game::doAction(int a) {
 }
 
 void Game::frame(double dt) {
-    acc_ += std::min(dt, 0.1);
+    if (dt > 0) fps_ += (float(1.0 / dt) - fps_) * 0.05f;
+    acc_ += std::min(dt, 0.1) * (devSlow_ ? 0.25 : 1.0);
     int steps = 0;
     while (acc_ >= 1.0 / 60.0 && steps < 4) {
         tick();
@@ -633,11 +641,11 @@ void Game::tick() {
         }
         unlockT_ = std::max(0.0f, unlockT_ - dt);
         bool solo = sim_.role == Role::Host && !sim_.peerConnected;
-        if (paused_ && solo) return;
+        if ((paused_ || devOpen_) && solo) return;
         SimInput in;
         if (screen_ == Screen::Play && sim_.me().alive) in = bot_ ? botInput() : gatherInput();
         else abilityQueued_ = hpQueued_ = mpQueued_ = false;
-        if (invOpen_) in.fire = false;
+        if (invOpen_ || devOpen_) in.fire = false;
         sim_.update(dt, in);
         if (sim_.debugStrong) {
             if (frameNo_ == 2700) sim_.debugKillBoss();
@@ -1374,7 +1382,10 @@ void Game::renderHud() {
         shadowText(w * 0.5f, h * 0.26f, h * 0.032f, unlockMsg_, V4{0.5f, 1, 0.6f, std::min(1.0f, unlockT_)}, Align::Center);
     shadowText(w * 0.015f, h * 0.215f, px * 0.75f, sim_.mapName(), kGray);
 
-    if (p.alive && !paused_) {
+    if (dev_) renderDevStatus();
+    if (p.alive && !paused_ && devOpen_) {
+        renderDev();
+    } else if (p.alive && !paused_) {
         renderQuest();
         if (vaultOpen_) renderVault();
         else if (invOpen_) renderInventory();
@@ -1400,6 +1411,8 @@ void Game::renderHud() {
         }
         float ps = h * 0.06f;
         button(w * 0.5f - ps * 0.5f, h * 0.025f, ps, ps, "II", A_PAUSE, false, ps * 0.45f);
+        // Left of the minimap, clear of the camera and city buttons.
+        if (dev_) button(w * 0.745f, h * 0.025f, ps * 1.6f, ps, "DEV", A_DEV, false, ps * 0.4f);
     }
     if (!p.alive && p.active) {
         r_.rect(0, 0, w, h, V4{0.15f, 0, 0, 0.55f});
@@ -1462,5 +1475,305 @@ void Game::render() {
             renderWorld();
             renderHud();
             return;
+    }
+}
+
+// ------------------------------------------------------------------ developer panel
+//
+// Opened with the DEV button (F1 on desktop) in builds made with -Pdev=ON / --dev. Item and monster lists are
+// built from the content tables, so new items and enemies show up here without extra work. When adding a
+// feature that is slow to reach in normal play, add a command for it here.
+
+namespace {
+
+enum DevTab { DT_HERO, DT_ITEMS, DT_WORLD, DT_MONSTERS, DT_COUNT };
+const char* kDevTabs[DT_COUNT] = {"ГЕРОЙ", "ПРЕДМЕТЫ", "МИР", "МОНСТРЫ"};
+
+enum DevCmd {
+    // Hero.
+    DC_GOD, DC_DMG, DC_INFMP, DC_SPEED, DC_LVL1, DC_LVL20, DC_MAXSTATS, DC_HEAL, DC_BESTGEAR, DC_UNLOCK, DC_NEWHERO,
+    DC_RESETDPS,
+    // World.
+    DC_HUB, DC_REALM, DC_DUNGEON0, DC_BOSS = DC_DUNGEON0 + 8, DC_KILLALL, DC_FREEZE, DC_SLOW, DC_BAGS, DC_INFO,
+    // Items.
+    DC_QUALITY, DC_CLEARINV, DC_POTS, DC_PREV, DC_NEXT,
+    // Monsters.
+    DC_DUMMY,
+    DC_COUNT
+};
+static_assert(DC_COUNT <= 64, "dev commands must fit A_DEVCMD0 range");
+
+const char* kDevCats[] = {"УНИКАЛЬНЫЕ", "ОРУЖИЕ", "БРОНЯ", "УМЕНИЯ", "КОЛЬЦА", "ЗЕЛЬЯ", "ВСЕ ОРУЖИЕ"};
+constexpr int kDevCatCount = int(sizeof(kDevCats) / sizeof(kDevCats[0]));
+const char* kQualityNames[kMaxQuality + 1] = {"ОБЫЧНОЕ", "НЕОБЫЧНОЕ", "РЕДКОЕ", "ЛЕГЕНДАРНОЕ", "БОЖЕСТВЕННОЕ"};
+
+std::string shortNum(long long v) {
+    if (v >= 10000000) return std::to_string(v / 1000000) + "M";
+    if (v >= 10000) return std::to_string(v / 1000) + "K";
+    return std::to_string(v);
+}
+
+}  // namespace
+
+std::vector<int> Game::devItemList() const {
+    std::vector<int> out;
+    const ClassDef& c = classDef(sim_.players[sim_.local].cls);
+    for (int id = 1; id < itemCount(); ++id) {
+        const ItemDef& d = itemDef(id);
+        bool take = false;
+        switch (devCat_) {
+            case 0: take = d.unique; break;
+            case 1: take = d.cat == IC_WEAPON && !d.unique && d.sub == int(c.weapon); break;
+            case 2: take = d.cat == IC_ARMOR && !d.unique && d.sub == int(c.armor); break;
+            case 3: take = d.cat == IC_ABILITY && !d.unique && d.sub == int(c.ability); break;
+            case 4: take = d.cat == IC_RING && !d.unique; break;
+            case 5: take = d.cat == IC_HPPOT || d.cat == IC_MPPOT || d.cat == IC_STATPOT; break;
+            case 6: take = d.cat == IC_WEAPON; break;
+            default: break;
+        }
+        if (take) out.push_back(id);
+    }
+    // Tiered gear reads best in tier order.
+    if (devCat_ >= 1 && devCat_ <= 4)
+        std::stable_sort(out.begin(), out.end(), [](int a, int b) {
+            const ItemDef &x = itemDef(a), &y = itemDef(b);
+            return x.sub != y.sub ? x.sub < y.sub : x.tier < y.tier;
+        });
+    return out;
+}
+
+void Game::devCommand(int a) {
+    if (!dev_) return;
+    Player& p = sim_.me();
+    if (a == A_DEV) {
+        devOpen_ = !devOpen_;
+        invOpen_ = vaultOpen_ = false;
+        return;
+    }
+    if (a >= A_DEVTAB0 && a < A_DEVTAB0 + DT_COUNT) {
+        devTab_ = a - A_DEVTAB0;
+        return;
+    }
+    if (a >= A_DEVCAT0 && a < A_DEVCAT0 + kDevCatCount) {
+        devCat_ = a - A_DEVCAT0;
+        devPage_ = 0;
+        return;
+    }
+    if (a >= A_DEVITEM0 && a < A_DEVITEM0 + 128) {
+        int item = a - A_DEVITEM0;
+        std::vector<int> list = devItemList();
+        int idx = devPage_ * devPerPage_ + item;
+        if (idx < int(list.size())) {
+            int id = list[idx];
+            if (slotForItem(id) >= 0) id = withQuality(id, std::max(devQuality_, itemDef(id).minQuality));
+            sim_.devGive(id);
+            storeChar();
+        }
+        return;
+    }
+    if (a >= A_DEVMON0 && a < A_DEVMON0 + EN_COUNT) {
+        sim_.devSpawn(a - A_DEVMON0, devDummy_);
+        return;
+    }
+    int c = a - A_DEVCMD0;
+    DevFlags& f = sim_.dev;
+    auto travel = [&](MapKind kind, int dungeon) {
+        storeChar();
+        saveAccount();
+        sim_.devGoto(kind, dungeon);
+        devOpen_ = false;
+    };
+    switch (c) {
+        case DC_GOD: f.god = !f.god; break;
+        case DC_DMG: f.dmgMul = f.dmgMul > 1 ? 1 : 10; break;
+        case DC_INFMP: f.infMp = !f.infMp; break;
+        case DC_SPEED: f.speedMul = f.speedMul > 1 ? 1 : 2; break;
+        case DC_LVL1: sim_.devAddLevels(1); storeChar(); break;
+        case DC_LVL20: sim_.devAddLevels(kMaxLevel); storeChar(); break;
+        case DC_MAXSTATS: sim_.devMaxStats(); storeChar(); break;
+        case DC_HEAL: sim_.devHeal(); break;
+        case DC_BESTGEAR: {
+            const ClassDef& cd = classDef(p.cls);
+            p.equip[ES_WEAPON] = uint16_t(weaponId(cd.weapon, kWeaponTiers - 1));
+            p.equip[ES_ABILITY] = uint16_t(abilityId(cd.ability, kAbilityTiers - 1));
+            p.equip[ES_ARMOR] = uint16_t(armorId(cd.armor, kArmorTiers - 1));
+            p.equip[ES_RING] = uint16_t(ringId(ST_ATT, kRingTiers - 1));
+            sim_.devHeal();
+            storeChar();
+            break;
+        }
+        case DC_UNLOCK:
+            for (int k = 0; k < CL_COUNT; ++k) account_.unlocked |= 1u << k;
+            saveAccount();
+            break;
+        case DC_NEWHERO:
+            for (int k = 0; k < CL_COUNT; ++k) account_.unlocked |= 1u << k;
+            saveAccount();
+            devOpen_ = false;
+            screen_ = Screen::ClassSelect;
+            break;
+        case DC_RESETDPS: sim_.devResetDamage(); break;
+        case DC_HUB: devOpen_ = false; doAction(A_HUB); break;
+        case DC_REALM: travel(MAP_REALM, 0); break;
+        case DC_BOSS: sim_.devToBoss(); devOpen_ = false; break;
+        case DC_KILLALL: sim_.devKillAll(); break;
+        case DC_FREEZE: f.freeze = !f.freeze; break;
+        case DC_SLOW: devSlow_ = !devSlow_; break;
+        case DC_BAGS: sim_.devBags(); devOpen_ = false; break;
+        case DC_INFO: devInfo_ = !devInfo_; break;
+        case DC_QUALITY: devQuality_ = (devQuality_ + 1) % (kMaxQuality + 1); break;
+        case DC_CLEARINV: sim_.devClearInv(); storeChar(); break;
+        case DC_POTS: p.hpPots += 10; p.mpPots += 10; storeChar(); break;
+        case DC_PREV: devPage_ = std::max(0, devPage_ - 1); break;
+        case DC_NEXT: ++devPage_; break;
+        case DC_DUMMY: devDummy_ = !devDummy_; break;
+        default:
+            if (c >= DC_DUNGEON0 && c < DC_DUNGEON0 + int(dungeons().size()) && c < DC_BOSS) travel(MAP_DUNGEON, c - DC_DUNGEON0);
+            break;
+    }
+}
+
+void Game::renderDevStatus() {
+    float w = float(r_.width()), h = float(r_.height());
+    float px = h * 0.02f;
+    float y = h * 0.245f;
+    const DevFlags& f = sim_.dev;
+    std::string flags;
+    if (f.god) flags += " БЕССМЕРТИЕ";
+    if (f.dmgMul > 1) flags += " УРОНX10";
+    if (f.infMp) flags += " МАНА";
+    if (f.speedMul > 1) flags += " СКОРОСТЬX2";
+    if (f.freeze) flags += " ЗАМОРОЗКА";
+    if (devSlow_) flags += " ЗАМЕДЛЕНИЕ";
+    shadowText(w * 0.015f, y, px, "DEV" + flags, V4{0.75f, 0.55f, 1, 1});
+    shadowText(w * 0.015f, y + px * 1.4f, px,
+               "УРОН/С " + std::to_string(int(sim_.devDps())) + "  ВСЕГО " + shortNum(sim_.devDamageTotal), kWhite);
+    if (devInfo_) {
+        const Player& p = sim_.me();
+        shadowText(w * 0.015f, y + px * 2.8f, px,
+                   "FPS " + std::to_string(int(fps_ + 0.5f)) + "  X " + std::to_string(int(p.pos.x)) + " Y " +
+                       std::to_string(int(p.pos.y)) + "  ВРАГИ " + std::to_string(sim_.enemies.size()) + "  СНАРЯДЫ " +
+                       std::to_string(sim_.bullets.size()),
+                   kGray);
+    }
+}
+
+void Game::renderDev() {
+    float w = float(r_.width()), h = float(r_.height());
+    float x0 = w * 0.04f, y0 = h * 0.04f, pw = w * 0.92f, ph = h * 0.92f;
+    float g = h * 0.012f, px = h * 0.024f;
+    r_.rect(0, 0, w, h, V4{0, 0, 0, 0.45f});
+    r_.rect(x0, y0, pw, ph, V4{0.03f, 0.02f, 0.07f, 0.95f});
+    r_.rect(x0, y0, pw, 3, V4{0.65f, 0.45f, 1, 1});
+    shadowText(x0 + g, y0 + g, px, "ПАНЕЛЬ РАЗРАБОТЧИКА", V4{0.75f, 0.55f, 1, 1});
+    if (!sim_.devHost())
+        r_.text(x0 + pw - g, y0 + g, px * 0.8f, "МИР И МОНСТРЫ - ТОЛЬКО У ХОСТА", V4{1, 0.6f, 0.4f, 1}, Align::Right);
+
+    // Tabs and close.
+    float th = h * 0.075f, ty = y0 + px * 2.0f;
+    float tw = (pw - g * (DT_COUNT + 2)) / (DT_COUNT + 1);
+    for (int t = 0; t < DT_COUNT; ++t)
+        button(x0 + g + t * (tw + g), ty, tw, th, kDevTabs[t], A_DEVTAB0 + t, devTab_ == t, th * 0.36f);
+    button(x0 + g + DT_COUNT * (tw + g), ty, tw, th, "ЗАКРЫТЬ", A_DEV, false, th * 0.36f);
+
+    float cy = ty + th + g * 2, cx = x0 + g, cw = pw - 2 * g;
+    // A grid of command buttons, cols per row.
+    struct Cmd {
+        std::string label;
+        int action;
+        bool on;
+    };
+    auto grid = [&](const std::vector<Cmd>& cmds, int cols, float bh, float top) {
+        float bw = (cw - g * (cols - 1)) / cols;
+        for (size_t i = 0; i < cmds.size(); ++i) {
+            float bx = cx + (i % cols) * (bw + g), by = top + (i / cols) * (bh + g);
+            float tpx = bh * 0.34f;
+            while (tpx > bh * 0.2f && r_.textWidth(tpx, cmds[i].label) > bw - 8) tpx *= 0.9f;
+            button(bx, by, bw, bh, cmds[i].label, cmds[i].action, cmds[i].on, tpx);
+        }
+        return top + ((cmds.size() + cols - 1) / cols) * (bh + g);
+    };
+    auto cmd = [&](int c) { return A_DEVCMD0 + c; };
+    const DevFlags& f = sim_.dev;
+    Player& p = sim_.me();
+    float bh = h * 0.085f;
+
+    if (devTab_ == DT_HERO) {
+        float y = grid({{"БЕССМЕРТИЕ", cmd(DC_GOD), f.god},
+                        {"УРОН X10", cmd(DC_DMG), f.dmgMul > 1},
+                        {"БЕСКОНЕЧНАЯ МАНА", cmd(DC_INFMP), f.infMp},
+                        {"СКОРОСТЬ X2", cmd(DC_SPEED), f.speedMul > 1},
+                        {"+1 УРОВЕНЬ", cmd(DC_LVL1), false},
+                        {"УРОВЕНЬ 20", cmd(DC_LVL20), false},
+                        {"МАКС. ХАРАКТЕРИСТИКИ", cmd(DC_MAXSTATS), false},
+                        {"ВЫЛЕЧИТЬ", cmd(DC_HEAL), false},
+                        {"ЛУЧШЕЕ СНАРЯЖЕНИЕ", cmd(DC_BESTGEAR), false},
+                        {"ОТКРЫТЬ ВСЕ КЛАССЫ", cmd(DC_UNLOCK), false},
+                        {"НОВЫЙ ГЕРОЙ", cmd(DC_NEWHERO), false},
+                        {"СБРОС СЧЕТЧИКА УРОНА", cmd(DC_RESETDPS), false}},
+                       4, bh, cy);
+        Stats st = p.total();
+        std::string s1 = classDef(p.cls).name + "  УР. " + std::to_string(p.level) + "  ЗДОРОВЬЕ " + std::to_string(p.hp) +
+                         "/" + std::to_string(p.maxHp()) + "  МАНА " + std::to_string(int(p.mp)) + "/" +
+                         std::to_string(p.maxMp());
+        std::string s2 = "АТК " + std::to_string(st.att) + "  ЗАЩ " + std::to_string(st.def) + "  СКОР " +
+                         std::to_string(st.spd) + "  ЛОВК " + std::to_string(st.dex) + "  ЖИВ " + std::to_string(st.vit) +
+                         "  МУДР " + std::to_string(st.wis);
+        r_.text(cx, y + g, px, s1, kWhite);
+        r_.text(cx, y + g + px * 1.6f, px, s2, kGray);
+        r_.text(cx, y + g + px * 3.2f, px, "ОРУЖИЕ: " + itemDef(p.equip[ES_WEAPON]).name,
+                tierColor(itemDef(p.equip[ES_WEAPON]).tier, itemDef(p.equip[ES_WEAPON]).unique));
+    } else if (devTab_ == DT_ITEMS) {
+        std::vector<Cmd> cats;
+        for (int k = 0; k < kDevCatCount; ++k) cats.push_back({kDevCats[k], A_DEVCAT0 + k, devCat_ == k});
+        float y = grid(cats, kDevCatCount, h * 0.065f, cy);
+        y = grid({{"КАЧЕСТВО: " + std::string(kQualityNames[devQuality_]), cmd(DC_QUALITY), devQuality_ > 0},
+                  {"+10 ЗЕЛИЙ", cmd(DC_POTS), false},
+                  {"ОЧИСТИТЬ СУМКУ", cmd(DC_CLEARINV), false},
+                  {"<", cmd(DC_PREV), false},
+                  {">", cmd(DC_NEXT), false}},
+                 5, h * 0.065f, y);
+        std::vector<int> list = devItemList();
+        float s = h * 0.088f;
+        int cols = std::max(1, int((cw + g) / (s + g)));
+        int rows = std::max(1, int((y0 + ph - y - px * 2.2f + g) / (s + g)));
+        devPerPage_ = cols * rows;
+        int pages = std::max(1, int((list.size() + devPerPage_ - 1) / devPerPage_));
+        devPage_ = std::min(devPage_, pages - 1);
+        for (int k = 0; k < devPerPage_; ++k) {
+            int idx = devPage_ * devPerPage_ + k;
+            if (idx >= int(list.size()) || k >= 128) break;
+            int id = list[idx];
+            if (slotForItem(id) >= 0) id = withQuality(id, std::max(devQuality_, itemDef(id).minQuality));
+            slot(cx + (k % cols) * (s + g), y + (k / cols) * (s + g), s, uint16_t(id), A_DEVITEM0 + k, false);
+        }
+        r_.text(cx, y0 + ph - g - px, px * 0.85f,
+                "НАЖМИ НА ПРЕДМЕТ - ОН ПОЯВИТСЯ В СУМКЕ.  СТРАНИЦА " + std::to_string(devPage_ + 1) + "/" +
+                    std::to_string(pages) + "  ВСЕГО " + std::to_string(list.size()),
+                kGray);
+    } else if (devTab_ == DT_WORLD) {
+        std::vector<Cmd> cmds = {{"В ГОРОД", cmd(DC_HUB), false}, {"НА ОСТРОВ", cmd(DC_REALM), false}};
+        for (size_t d = 0; d < dungeons().size() && d < 8; ++d)
+            cmds.push_back({dungeons()[d].name, cmd(DC_DUNGEON0 + int(d)), false});
+        cmds.push_back({"К БОССУ", cmd(DC_BOSS), false});
+        cmds.push_back({"УБИТЬ ВСЕХ РЯДОМ", cmd(DC_KILLALL), false});
+        cmds.push_back({"ЗАМОРОЗИТЬ ВРАГОВ", cmd(DC_FREEZE), f.freeze});
+        cmds.push_back({"ЗАМЕДЛЕНИЕ X0.25", cmd(DC_SLOW), devSlow_});
+        cmds.push_back({"МЕШКИ ВСЕХ ВИДОВ", cmd(DC_BAGS), false});
+        cmds.push_back({"FPS И КООРДИНАТЫ", cmd(DC_INFO), devInfo_});
+        float y = grid(cmds, 4, bh, cy);
+        r_.text(cx, y + g, px * 0.85f, "СЕЙЧАС: " + sim_.mapName() + ".  ЗАМЕДЛЕНИЕ ПОМОГАЕТ РАЗГЛЯДЕТЬ СНАРЯДЫ.", kGray);
+    } else if (devTab_ == DT_MONSTERS) {
+        float y = grid({{"МАНЕКЕН (НЕ ДВИГАЕТСЯ, 100M ЗДОРОВЬЯ)", cmd(DC_DUMMY), devDummy_},
+                        {"ЗАМОРОЗИТЬ ВРАГОВ", cmd(DC_FREEZE), f.freeze},
+                        {"УБИТЬ ВСЕХ РЯДОМ", cmd(DC_KILLALL), false}},
+                       3, h * 0.07f, cy);
+        std::vector<Cmd> mons;
+        for (int e = 0; e < EN_COUNT; ++e) mons.push_back({enemyDefs()[e].name, A_DEVMON0 + e, enemyDefs()[e].boss});
+        int cols = 6;
+        float mh = std::min(h * 0.07f, (y0 + ph - y - px * 1.8f) / ((EN_COUNT + cols - 1) / cols) - g);
+        y = grid(mons, cols, mh, y);
+        r_.text(cx, y0 + ph - g - px, px * 0.85f, "ПОЯВЛЯЕТСЯ В 5 КЛЕТКАХ ПО НАПРАВЛЕНИЮ ВЗГЛЯДА. КРАСНЫЕ - БОССЫ.",
+                kGray);
     }
 }

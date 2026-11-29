@@ -103,6 +103,9 @@ bool initDisplay(Engine& e) {
 #ifdef REALM_DEMO_BOW
         e.game.debugBow();  // demo build: new archers start with the double-shot bow
 #endif
+#ifdef REALM_DEV
+        e.game.enableDev();  // dev build: DEV button with the developer panel
+#endif
     } else {
         e.game.resize(e.width, e.height);
     }

@@ -49,6 +49,7 @@ struct Enemy {
     int poisonDps = 0;
     V2 wanderDir, home;
     bool faceLeft = false;
+    bool dummy = false;  // dev panel training dummy: never moves or shoots
 };
 
 struct Bullet {
@@ -114,6 +115,15 @@ struct SimInput {
 
 enum class Role { Host, Client };
 
+// Developer panel switches (see Game::renderDev). Not saved, not sent over the network.
+struct DevFlags {
+    bool god = false;     // no damage taken
+    bool infMp = false;   // mana always full, no ability cooldown
+    bool freeze = false;  // enemies neither move nor shoot (host)
+    float dmgMul = 1;     // multiplies all damage the local hero deals
+    float speedMul = 1;   // movement speed
+};
+
 class Sim {
 public:
     World world;
@@ -139,6 +149,26 @@ public:
     std::vector<std::string> hostIps;
     bool debugStrong = false;  // desktop test builds only
     bool debugBow = false;     // desktop: archers start with the double-shot bow
+
+    // Developer panel.
+    DevFlags dev;
+    float devClock = 0;
+    float dpsBucket[20] = {};  // damage dealt by the local hero in 0.25 s slices over the last 5 s
+    int dpsSlot = 0;
+    long long devDamageTotal = 0;
+    float devDps() const;
+    void devResetDamage();
+    bool devHost() const { return role == Role::Host; }
+    void devAddLevels(int n);
+    void devMaxStats();
+    void devHeal();
+    bool devGive(int item);
+    void devClearInv();
+    void devGoto(MapKind kind, int dungeon);
+    void devToBoss();
+    void devSpawn(int type, bool dummy);
+    int devKillAll();
+    void devBags();
 
     bool startHost(uint32_t seed);
     bool startClient(const std::string& ip);
@@ -207,6 +237,7 @@ private:
     void sendBag(const Bag& b);
     void spawnPortal(V2 at, int kind, int dungeon, float life);
     void gainXp(int amount);
+    void levelUpOnce();
     void healLocal(int amount);
     bool giveItem(uint16_t item);
     Enemy* findEnemy(uint16_t id);

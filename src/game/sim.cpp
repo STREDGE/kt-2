@@ -14,6 +14,7 @@ enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
 constexpr uint8_t kVersion = 7;
 constexpr float kPlayerR = 0.35f;
+constexpr int kDummyHp = 100000000;  // dev panel training dummy
 
 float angleTo(V2 a, V2 b) { return std::atan2(b.y - a.y, b.x - a.x); }
 float dist(V2 a, V2 b) { return std::hypot(b.x - a.x, b.y - a.y); }
@@ -289,6 +290,12 @@ void Sim::update(float dt, const SimInput& in) {
         return;
     }
     announceT = std::max(0.0f, announceT - dt);
+    devClock += dt;
+    int slot = int(devClock / 0.25f) % 20;
+    while (dpsSlot != slot) {
+        dpsSlot = (dpsSlot + 1) % 20;
+        dpsBucket[dpsSlot] = 0;
+    }
     updateLocal(dt, in);
     if (role == Role::Host) {
         updateEnemiesHost(dt);
@@ -369,7 +376,8 @@ void Sim::updateLocal(float dt, const SimInput& in) {
     p.guardT = std::max(0.0f, p.guardT - dt);
     const ClassDef& c = classDef(p.cls);
     Stats st = p.total();
-    float speed = 4.0f + 5.6f * std::min(st.spd, 75) / 75.0f + std::max(0, st.spd - 75) * 0.02f;
+    float speed = (4.0f + 5.6f * std::min(st.spd, 75) / 75.0f + std::max(0, st.spd - 75) * 0.02f) * dev.speedMul;
+    if (dev.infMp) p.mp = float(p.maxMp());
     V2 mv = in.move;
     float ml = std::hypot(mv.x, mv.y);
     if (ml > 1) mv = mv * (1.0f / ml);
@@ -766,6 +774,12 @@ void Sim::spawnArrows(V2 at, float aim, int n, float spreadDeg, int dmg, bool co
 }
 
 void Sim::hitEnemy(Enemy& e, int dmg, bool showText, V4 col) {
+    if (dev.dmgMul != 1) dmg = int(dmg * dev.dmgMul);
+    {
+        int actual = std::max(dmg * 15 / 100, dmg - enemyDefs()[e.type].def);
+        dpsBucket[dpsSlot] += float(actual);
+        devDamageTotal += actual;
+    }
     if (role == Role::Host) {
         damageEnemy(e, dmg, showText);
     } else {
@@ -845,6 +859,11 @@ void Sim::updateEnemiesHost(float dt) {
             if (invisible) continue;
             float dd = dist(p.pos, e.pos);
             if (dd < best) { best = dd; tgt = k; }
+        }
+        if (dev.freeze || e.dummy) {
+            e.target = e.pos;
+            e.hpFrac = clampf(float(e.hp) / (e.dummy ? kDummyHp : d.hp), 0, 1);
+            continue;
         }
         if (e.stun > 0) {
             e.stun -= dt;
@@ -977,7 +996,7 @@ void Sim::spawnHost(float dt) {
         bool near = false;
         for (const auto& p : players)
             if (p.active && p.alive && dist(p.pos, e.pos) < 36) near = true;
-        if (!near && !enemyDefs()[e.type].boss) {
+        if (!near && !enemyDefs()[e.type].boss && !e.dummy) {
             Writer w;
             w.u8(E_GONE); w.u16(e.id);
             send(w);
@@ -1159,22 +1178,137 @@ void Sim::gainXp(int amount) {
     if (p.level >= kMaxLevel) return;
     p.xp += amount;
     text(p.pos + V2{0, -0.6f}, "+" + std::to_string(amount) + " ОПЫТА", V4{0.5f, 1, 0.5f, 1});
-    const ClassDef& c = classDef(p.cls);
     while (p.level < kMaxLevel && p.xp >= xpForLevel(p.level)) {
         p.xp -= xpForLevel(p.level);
-        p.level++;
-        for (int k = 0; k < ST_COUNT; ++k) {
-            int add = c.perLevel.get(k);
-            if (k == ST_DEF && c.defPerLevelChance > 0 && rng_.chance(c.defPerLevelChance)) ++add;
-            p.stats.at(k) = std::min(c.maxStats.get(k), p.stats.get(k) + add);
-        }
-        p.hp = p.maxHp();
-        p.mp = float(p.maxMp());
-        text(p.pos + V2{0, -1.2f}, "УРОВЕНЬ " + std::to_string(p.level) + "!", V4{1, 0.9f, 0.3f, 1});
-        effect(p.pos, 1.5f, V4{1, 0.9f, 0.3f, 1}, 0.6f);
-        sfx(Sfx::LevelUp, 0.7f);
+        levelUpOnce();
     }
     if (p.level >= kMaxLevel) p.xp = 0;
+}
+
+void Sim::levelUpOnce() {
+    Player& p = me();
+    const ClassDef& c = classDef(p.cls);
+    if (p.level >= kMaxLevel) return;
+    p.level++;
+    for (int k = 0; k < ST_COUNT; ++k) {
+        int add = c.perLevel.get(k);
+        if (k == ST_DEF && c.defPerLevelChance > 0 && rng_.chance(c.defPerLevelChance)) ++add;
+        p.stats.at(k) = std::min(c.maxStats.get(k), p.stats.get(k) + add);
+    }
+    p.hp = p.maxHp();
+    p.mp = float(p.maxMp());
+    text(p.pos + V2{0, -1.2f}, "УРОВЕНЬ " + std::to_string(p.level) + "!", V4{1, 0.9f, 0.3f, 1});
+    effect(p.pos, 1.5f, V4{1, 0.9f, 0.3f, 1}, 0.6f);
+    sfx(Sfx::LevelUp, 0.7f);
+}
+
+// ------------------------------------------------------------------ developer panel
+
+float Sim::devDps() const {
+    float sum = 0;
+    for (float b : dpsBucket) sum += b;
+    return sum / 5.0f;
+}
+
+void Sim::devResetDamage() {
+    for (float& b : dpsBucket) b = 0;
+    devDamageTotal = 0;
+}
+
+void Sim::devAddLevels(int n) {
+    Player& p = me();
+    for (int k = 0; k < n && p.level < kMaxLevel; ++k) levelUpOnce();
+    p.xp = 0;
+}
+
+void Sim::devMaxStats() {
+    Player& p = me();
+    p.stats = classDef(p.cls).maxStats;
+    devHeal();
+    text(p.pos + V2{0, -1.2f}, "МАКСИМУМ ХАРАКТЕРИСТИК", V4{0.5f, 0.8f, 1, 1});
+}
+
+void Sim::devHeal() {
+    Player& p = me();
+    p.hp = p.maxHp();
+    p.mp = float(p.maxMp());
+}
+
+bool Sim::devGive(int item) {
+    if (!validItem(item) || itemBase(item) == 0) return false;
+    bool ok = giveItem(uint16_t(item));
+    Player& p = me();
+    text(p.pos + V2{0, -1.2f}, ok ? "+ " + itemDef(item).name : std::string("СУМКА ПОЛНА"),
+         ok ? tierColor(itemDef(item).tier, itemDef(item).unique) : V4{1, 0.4f, 0.3f, 1});
+    return ok;
+}
+
+void Sim::devClearInv() {
+    for (auto& it : me().inv) it = 0;
+}
+
+void Sim::devGoto(MapKind kind, int dungeon) {
+    if (role != Role::Host) return;
+    changeMap(kind, dungeon, rng_.next());
+}
+
+void Sim::devToBoss() {
+    Player& p = me();
+    int b = bossIndex();
+    V2 at = b >= 0 ? enemies[b].pos : world.boss;
+    // Stand a few tiles away, on the first walkable spot around the boss.
+    for (float r : {6.0f, 5.0f, 7.0f, 4.0f, 8.0f, 3.0f})
+        for (int k = 0; k < 16; ++k) {
+            float a = k * PI / 8;
+            V2 q = at + V2{std::cos(a), std::sin(a)} * r;
+            if (world.walkable(q, kPlayerR)) {
+                p.pos = p.target = q;
+                return;
+            }
+        }
+}
+
+void Sim::devSpawn(int type, bool dummy) {
+    if (role != Role::Host || type < 0 || type >= EN_COUNT) return;
+    Player& p = me();
+    V2 dir{std::cos(p.aim), std::sin(p.aim)};
+    V2 at = p.pos + dir * 5.0f;
+    for (float d : {5.0f, 4.0f, 3.0f, 6.0f, 2.0f})
+        if (world.walkable(p.pos + dir * d, 0.4f)) { at = p.pos + dir * d; break; }
+    spawnEnemy(type, at);
+    if (dummy) {
+        Enemy& e = enemies.back();
+        e.dummy = true;
+        e.hp = kDummyHp;
+    }
+    effect(at, 1.0f, V4{0.6f, 0.4f, 1, 1}, 0.4f);
+}
+
+int Sim::devKillAll() {
+    if (role != Role::Host) return 0;
+    int n = 0;
+    for (size_t i = enemies.size(); i-- > 0;)
+        if (dist(enemies[i].pos, me().pos) < 30) {
+            killEnemy(i);
+            ++n;
+        }
+    return n;
+}
+
+void Sim::devBags() {
+    if (role != Role::Host) return;
+    // One bag of every loot category that has items, in a row next to the hero.
+    std::vector<int> pick(LC_COUNT, 0);
+    for (int id = 1; id < itemCount(); ++id) {
+        int c = itemLootCat(id);
+        if (c >= 0 && c < LC_COUNT && !pick[c]) pick[c] = id;
+    }
+    V2 at = me().pos + V2{-3.5f, 1.5f};
+    for (int c = 0; c < LC_COUNT; ++c) {
+        if (!pick[c]) continue;
+        spawnBag(at, {uint16_t(pick[c])}, -1);
+        at.x += 1.0f;
+    }
 }
 
 // ------------------------------------------------------------------ bullets
@@ -1198,7 +1332,7 @@ void Sim::updateBullets(float dt) {
         if (!dead && b.enemy) {
             if (p.alive && p.active && dist(b.pos, p.pos) < 0.45f) {
                 dead = true;
-                if (p.invulnT <= 0 && !debugStrong) {
+                if (p.invulnT <= 0 && !debugStrong && !dev.god) {
                     int dmg = std::max(b.dmg * 15 / 100, b.dmg - p.total().def);
                     p.hp -= dmg;
                     p.hurt = 0.2f;

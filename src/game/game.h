@@ -9,7 +9,7 @@
 #include "sim.h"
 #include "sprites.h"
 
-enum class GKey { Up, Down, Left, Right, Ability, HpPot, MpPot, RotL, RotR, Inventory, Confirm, Back, Backspace, Hub, Enter, Count };
+enum class GKey { Up, Down, Left, Right, Ability, HpPot, MpPot, RotL, RotR, Inventory, Confirm, Back, Backspace, Hub, Enter, Dev, Count };
 enum class TouchAction { Down, Move, Up };
 
 class Game {
@@ -32,6 +32,8 @@ public:
     void debugDungeon(int d) { sim_.debugDungeon(d); }
     void debugStrong() { sim_.debugStrong = true; }
     void debugBow() { sim_.debugBow = true; }
+    // Developer panel: a DEV button in game (F1 on desktop) with cheats and test tools.
+    void enableDev() { dev_ = true; }
 
 private:
     enum class Screen { Title, ClassSelect, Connect, Connecting, Play };
@@ -39,7 +41,9 @@ private:
         A_NONE, A_PLAY, A_JOIN, A_QUIT, A_BACK, A_CONNECT, A_KEY0, A_KEYDOT = A_KEY0 + 10, A_KEYDEL, A_PAUSE,
         A_RESUME, A_MENU, A_INV, A_HPPOT, A_MPPOT, A_ABILITY, A_ROTL, A_ROTR, A_DROP, A_NEWHERO, A_EQUIP, A_ENTER,
         A_HUB, A_VAULT, A_CLASS0, A_LOOT0 = A_CLASS0 + 16, A_INVSLOT0 = A_LOOT0 + 8, A_EQSLOT0 = A_INVSLOT0 + 8,
-        A_VSLOT0 = A_EQSLOT0 + 4, A_VINV0 = A_VSLOT0 + 24, A_END = A_VINV0 + 8
+        A_VSLOT0 = A_EQSLOT0 + 4, A_VINV0 = A_VSLOT0 + 24, A_DEV = A_VINV0 + 8, A_DEVTAB0, A_DEVCMD0 = A_DEVTAB0 + 8,
+        A_DEVCAT0 = A_DEVCMD0 + 64, A_DEVITEM0 = A_DEVCAT0 + 16, A_DEVMON0 = A_DEVITEM0 + 128,
+        A_END = A_DEVMON0 + 128
     };
     struct UiButton {
         float x, y, w, h;
@@ -81,6 +85,10 @@ private:
     void onDeath();
     void renderVault();
     void renderQuest();
+    void renderDev();
+    void renderDevStatus();
+    void devCommand(int c);
+    std::vector<int> devItemList() const;
 
     Renderer r_;
     Atlas atlas_;
@@ -126,4 +134,9 @@ private:
     float botT_ = 0, botLootT_ = 0;
     int autoClass_ = -1;
     V2 botWander_;
+
+    // Developer panel state.
+    bool dev_ = false, devOpen_ = false, devDummy_ = false, devSlow_ = false, devInfo_ = false;
+    int devTab_ = 0, devCat_ = 0, devPage_ = 0, devQuality_ = 0, devPerPage_ = 1;
+    float fps_ = 60;
 };

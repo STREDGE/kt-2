@@ -37,6 +37,7 @@ bool mapKey(SDL_Keycode k, GKey& g) {
         case SDLK_RETURN: g = GKey::Confirm; return true;
         case SDLK_ESCAPE: g = GKey::Back; return true;
         case SDLK_BACKSPACE: g = GKey::Backspace; return true;
+        case SDLK_F1: g = GKey::Dev; return true;
         default: return false;
     }
 }
@@ -55,7 +56,7 @@ void writePPM(const std::string& path, int w, int h) {
 
 int main(int argc, char** argv) {
     int W = 1480, H = 924;
-    bool touchUi = false, bot = false, strong = false, bow = false;
+    bool touchUi = false, bot = false, strong = false, bow = false, devPanel = false;
     int hostCls = -1, joinCls = -1, dungeon = -1;
     std::string joinIp, shotDir;
     int frames = 0, every = 60;
@@ -66,6 +67,7 @@ int main(int argc, char** argv) {
         else if (a == "--classes") hostCls = -2;
         else if (a == "--strong") strong = true;
         else if (a == "--bow") bow = true;
+        else if (a == "--dev") devPanel = true;
         else if (a == "--dungeon" && i + 1 < argc) dungeon = std::atoi(argv[++i]);
         else if (a == "--host" && i + 1 < argc) hostCls = std::atoi(argv[++i]);
         else if (a == "--join" && i + 2 < argc) { joinIp = argv[++i]; joinCls = std::atoi(argv[++i]); }
@@ -110,6 +112,7 @@ int main(int argc, char** argv) {
     if (!game.init(dw, dh, &gAudio, touchUi, ".")) return 1;
     game.setBot(bot);
     if (bow) game.debugBow();  // before autoHost, which creates the hero
+    if (devPanel) game.enableDev();
     if (hostCls >= 0 || hostCls == -2) game.autoHost(hostCls < 0 ? -1 : hostCls);
     if (joinCls >= 0) game.autoJoin(joinIp, joinCls);
     if (dungeon >= 0) game.debugDungeon(dungeon);

@@ -17,8 +17,9 @@ android {
         }
         externalNativeBuild {
             cmake {
-                // gradle assembleRelease -PdemoBow=ON: new archers start with the double-shot bow.
-                arguments '-DANDROID_STL=c++_static', "-DREALM_DEMO_BOW=${project.findProperty('demoBow') ?: 'OFF'}"
+                // -PdemoBow=ON: new archers start with the double-shot bow. -Pdev=ON: developer panel (DEV button).
+                arguments '-DANDROID_STL=c++_static', "-DREALM_DEMO_BOW=${project.findProperty('demoBow') ?: 'OFF'}",
+                          "-DREALM_DEV=${project.findProperty('dev') ?: 'OFF'}"
             }
         }
     }
