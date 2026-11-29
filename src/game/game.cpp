@@ -97,8 +97,8 @@ void Game::loadChar() {
     Player& p = sim_.me();
     p.level = c.level; p.xp = c.xp; p.totalXp = c.totalXp; p.kills = c.kills; p.bossKills = c.bossKills;
     p.dungeons = c.dungeons; p.hpPots = c.hpPots; p.mpPots = c.mpPots; p.stats = c.stats;
-    for (int i = 0; i < ES_COUNT; ++i) p.equip[i] = c.equip[i] < itemCount() ? c.equip[i] : 0;
-    for (int i = 0; i < kInvSize; ++i) p.inv[i] = c.inv[i] < itemCount() ? c.inv[i] : 0;
+    for (int i = 0; i < ES_COUNT; ++i) p.equip[i] = validItem(c.equip[i]) ? c.equip[i] : 0;
+    for (int i = 0; i < kInvSize; ++i) p.inv[i] = validItem(c.inv[i]) ? c.inv[i] : 0;
     p.hp = p.maxHp();
     p.mp = float(p.maxMp());
 }
@@ -863,13 +863,14 @@ void Game::renderWorld() {
     }
     for (const auto& b : sim_.bags) {
         if (!sim_.canSee(b)) continue;
-        SpriteId s = SpriteId(SP_BAG_BROWN + std::min<int>(b.tier, SP_BAG_RED - SP_BAG_BROWN));
+        SpriteId s = SpriteId(SP_BAG_BROWN + bagSpriteCell(b.tier));
         float bob = std::sin(frameNo_ * 0.08f + b.id) * 0.05f;
         V3 base = V3{b.pos.x, layer(b.pos.x, b.pos.y), b.pos.y} - fwd3 * (0.55f - bob);
         billboard(spr, base, 1.4f, 1.4f, s, false, kWhite);
-        if (b.tier >= 5) {
-            // White and red bags sparkle so they stand out from a distance.
-            V4 gc = b.tier == 5 ? V4{0.6f, 0.8f, 1, 0.45f} : V4{1, 0.3f, 0.25f, 0.45f};
+        if (b.tier >= LC_ORANGE) {
+            // Orange, red and white bags sparkle so they stand out from a distance.
+            V4 gc = lootCatColor(b.tier);
+            gc.w = 0.45f;
             glow.push_back({V3{b.pos.x, 0.41f, b.pos.y}, gc, 1.4f + 0.3f * std::sin(frameNo_ * 0.1f + b.id)});
             for (int k = 0; k < 3; ++k) {
                 float a = frameNo_ * 0.05f + k * 2.1f + b.id;
@@ -965,7 +966,10 @@ void Game::slot(float x, float y, float s, uint16_t item, int action, bool selec
         }
         icon(x + s * 0.08f, y + s * 0.08f, s * 0.84f, d.icon, tint);
         if (d.unique) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "*", kGold, Align::Right);
-        else if (gear) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "T" + std::to_string(d.tier), tc, Align::Right);
+        else if (gear) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "T" + std::to_string(d.tier + 1), tc, Align::Right);
+        // One pip per enchantment slot, in the quality colour.
+        int q = itemQuality(item);
+        for (int k = 0; k < q; ++k) r_.rect(x + 4 + k * s * 0.11f, y + 6, s * 0.08f, s * 0.08f, qualityColor(q));
     } else {
         r_.rect(x, y, s, 2, V4{0.35f, 0.35f, 0.5f, 1});
     }
@@ -1103,10 +1107,8 @@ void Game::renderLoot() {
     float tw = 8 * s + 7 * g;
     float x0 = w * 0.43f - tw * 0.5f, y0 = h * 0.81f;
     r_.rect(x0 - g, y0 - h * 0.05f, tw + 2 * g, s + h * 0.05f + g, kPanel);
-    static const V4 kBagCol[7] = {{0.8f, 0.6f, 0.4f, 1},  {1, 0.45f, 0.9f, 1},   {0.65f, 0.45f, 1, 1}, {0.4f, 0.85f, 0.45f, 1},
-                                  {0.4f, 0.55f, 1, 1},    {0.85f, 0.9f, 1, 1},   {1, 0.3f, 0.3f, 1}};
     r_.text(x0, y0 - h * 0.04f, h * 0.024f,
-            b->owner >= 0 ? "ЛИЧНАЯ ДОБЫЧА: ВИДИШЬ ТОЛЬКО ТЫ" : "ДОБЫЧА: НАЖМИ, ЧТОБЫ ВЗЯТЬ", kBagCol[std::min<int>(b->tier, 6)]);
+            b->owner >= 0 ? "ЛИЧНАЯ ДОБЫЧА: ВИДИШЬ ТОЛЬКО ТЫ" : "ДОБЫЧА: НАЖМИ, ЧТОБЫ ВЗЯТЬ", lootCatColor(b->tier));
     for (int k = 0; k < kInvSize; ++k) slot(x0 + k * (s + g), y0, s, b->items[k], b->items[k] ? A_LOOT0 + k : 0, false);
 }
 
@@ -1134,7 +1136,11 @@ void Game::renderInventory() {
         r_.text(ix, ty, px, d.name, tierColor(d.tier, d.unique));
         ty += px * 1.8f;
         if (d.unique) line("ОСОБЫЙ ПРЕДМЕТ", kGold);
-        else if (d.cat <= IC_RING && d.cat != IC_NONE) line("УРОВЕНЬ T" + std::to_string(d.tier), kGray);
+        else if (d.cat <= IC_RING && d.cat != IC_NONE) line("УРОВЕНЬ T" + std::to_string(d.tier + 1), kGray);
+        if (slotForItem(p.inv[selInv_]) >= 0) {
+            int q = itemQuality(p.inv[selInv_]);
+            line(std::string(qualityName(q)) + ", СЛОТОВ: " + std::to_string(q), qualityColor(q));
+        }
         if (d.dmgMax) line("УРОН " + std::to_string(d.dmgMin) + "-" + std::to_string(d.dmgMax), kWhite);
         if (d.shots > 1) line("ВЫСТРЕЛОВ: " + std::to_string(d.shots), kWhite);
         if (d.cat == IC_ABILITY) line("СИЛА " + std::to_string(d.power) + "  МАНА " + std::to_string(d.mpCost), kWhite);

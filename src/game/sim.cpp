@@ -12,7 +12,7 @@ enum Ev : uint8_t {
 };
 enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
-constexpr uint8_t kVersion = 4;
+constexpr uint8_t kVersion = 5;
 constexpr float kPlayerR = 0.35f;
 
 float angleTo(V2 a, V2 b) { return std::atan2(b.y - a.y, b.x - a.x); }
@@ -1013,41 +1013,28 @@ void Sim::killEnemy(size_t i) {
 
 int Sim::localTierBias() const { return 0; }
 
+int Sim::rollQuality(int item) {
+    // Each step up is tried only after the previous one succeeded: 50%, 37.5%, 25%, 12.5%.
+    static const float kStep[kMaxQuality] = {0.5f, 0.375f, 0.25f, 0.125f};
+    if (slotForItem(item) < 0) return item;
+    int q = std::min(itemDef(item).minQuality, kMaxQuality);
+    while (q < kMaxQuality && rng_.chance(kStep[q])) ++q;
+    return withQuality(item, q);
+}
+
 std::vector<uint16_t> Sim::rollLoot(const Enemy& e, int favourCls) {
-    const EnemyDef& d = enemyDefs()[e.type];
-    bool boss = d.boss;
     std::vector<uint16_t> items;
-    int lt = d.lootTier;
-    int n = boss ? rng_.irange(4, 6) : rng_.irange(1, 2);
-    for (int k = 0; k < n; ++k) {
-        if (!boss && rng_.chance(0.35f)) {
-            items.push_back(uint16_t(rng_.chance(0.7f) ? hpPotId() : mpPotId()));
-            continue;
+    for (const LootGroup& g : lootTable(e.type, favourCls)) {
+        if (g.items.empty() || !rng_.chance(g.chance)) continue;
+        float total = 0;
+        for (const auto& it : g.items) total += it.weight;
+        float r = rng_.f01() * total;
+        int pick = g.items.back().item;
+        for (const auto& it : g.items) {
+            if (r < it.weight) { pick = it.item; break; }
+            r -= it.weight;
         }
-        int cls = -1;
-        if (favourCls >= 0 && rng_.chance(boss ? 0.7f : 0.5f)) cls = favourCls;
-        int bonus = boss ? 2 : 0;
-        float r = rng_.f01();
-        if (r < 0.35f) {
-            int wt = cls >= 0 ? classDef(cls).weapon : rng_.irange(0, WT_COUNT - 1);
-            items.push_back(uint16_t(weaponId(wt, lt * 2 + rng_.irange(-1, 1) + bonus)));
-        } else if (r < 0.55f) {
-            int ak = cls >= 0 ? classDef(cls).ability : rng_.irange(0, AB_COUNT - 1);
-            items.push_back(uint16_t(abilityId(ak, lt + rng_.irange(-1, 0) + bonus / 2)));
-        } else if (r < 0.8f) {
-            int at = cls >= 0 ? classDef(cls).armor : rng_.irange(0, AT_COUNT - 1);
-            items.push_back(uint16_t(armorId(at, lt * 2 + rng_.irange(-1, 1) + bonus)));
-        } else {
-            items.push_back(uint16_t(ringId(rng_.irange(0, ST_COUNT - 1), lt - 1 + rng_.irange(0, 1) + bonus / 2)));
-        }
-    }
-    if (boss) {
-        for (int u : d.uniques)
-            if (rng_.chance(0.3f)) items.push_back(uint16_t(u));
-        if (d.zone >= Z_DUNGEON || e.type == EN_BOSS) {
-            int pots = rng_.irange(1, 2);
-            for (int k = 0; k < pots; ++k) items.push_back(uint16_t(statPotId(rng_.irange(0, ST_COUNT - 1))));
-        }
+        items.push_back(uint16_t(rollQuality(pick)));
     }
     return items;
 }
@@ -1069,11 +1056,12 @@ void Sim::dropLoot(const Enemy& e) {
         }
         return;
     }
-    if (!rng_.chance(0.14f + d.lootTier * 0.05f)) return;
-    int favour = -1;
-    const Player& p = players[rng_.irange(0, 1)];
-    if (p.active) favour = p.cls;
-    place(rollLoot(e, favour), e.pos, -1);
+    // Regular monsters: one hero is favoured; brown and pink items are shared, the rest is theirs alone.
+    int who = players[1].active && (!players[0].active || rng_.chance(0.5f)) ? 1 : 0;
+    std::vector<uint16_t> items = rollLoot(e, players[who].active ? players[who].cls : -1), shared, personal;
+    for (uint16_t it : items) (itemLootCat(it) <= LC_PINK ? shared : personal).push_back(it);
+    if (!shared.empty()) place(shared, e.pos, -1);
+    if (!personal.empty()) place(personal, e.pos + V2{shared.empty() ? 0.0f : 0.7f, 0}, who);
 }
 
 void Sim::spawnBag(V2 at, const std::vector<uint16_t>& items, int owner) {
@@ -1083,22 +1071,16 @@ void Sim::spawnBag(V2 at, const std::vector<uint16_t>& items, int owner) {
     b.pos = at;
     b.owner = int8_t(owner);
     b.life = owner >= 0 ? 90.0f : 45.0f;
-    // Bag follows the most valuable item: 0 brown, 1 pink, 2 purple, 3 elixir, 4 blue, 5 white, 6 red (boss unique).
-    int rank = 0;
+    // The bag takes the highest-priority loot category among its items.
+    int rank = LC_BROWN;
     for (size_t k = 0; k < items.size() && k < kInvSize; ++k) {
         b.items[k] = items[k];
-        const ItemDef& d = itemDef(items[k]);
-        int r = 0;
-        if (d.unique) r = 6;
-        else if (d.cat == IC_STATPOT) r = 3;
-        else if (d.cat == IC_WEAPON || d.cat == IC_ARMOR) r = d.tier >= 11 ? 5 : d.tier >= 9 ? 4 : d.tier >= 7 ? 2 : d.tier >= 5 ? 1 : 0;
-        else if (d.cat == IC_ABILITY || d.cat == IC_RING) r = d.tier >= 5 ? 5 : d.tier >= 4 ? 4 : d.tier >= 3 ? 2 : d.tier >= 2 ? 1 : 0;
-        rank = std::max(rank, r);
+        rank = std::max(rank, itemLootCat(items[k]));
     }
     b.tier = uint8_t(rank);
     bags.push_back(b);
     sendBag(b);
-    if (canSee(b)) sfx(Sfx::Loot, 0.4f + b.tier * 0.08f, 1.1f - b.tier * 0.07f);
+    if (canSee(b)) sfx(Sfx::Loot, 0.4f + b.tier * 0.05f, 1.1f - b.tier * 0.045f);
 }
 
 void Sim::sendBag(const Bag& b) {
@@ -1588,7 +1570,7 @@ void Sim::handleEvent(Reader& r) {
         case E_DROP: {
             uint16_t item = r.u16();
             float x = r.f32(), y = r.f32();
-            if (role == Role::Host && item && !r.bad) spawnBag({x, y}, {item});
+            if (role == Role::Host && item && validItem(item) && !r.bad) spawnBag({x, y}, {item});
             break;
         }
         case E_STUN: {

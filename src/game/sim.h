@@ -198,6 +198,7 @@ private:
     void killEnemy(size_t i);
     void dropLoot(const Enemy& e);
     void spawnBag(V2 at, const std::vector<uint16_t>& items, int owner = -1);
+    int rollQuality(int item);
     std::vector<uint16_t> rollLoot(const Enemy& e, int favourCls);
     void sendBag(const Bag& b);
     void spawnPortal(V2 at, int kind, int dungeon, float life);

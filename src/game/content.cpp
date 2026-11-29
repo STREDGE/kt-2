@@ -326,6 +326,7 @@ std::vector<EnemyDef> buildEnemies() {
     e[EN_BOSS].lootTier = 6;
     e[EN_THORNLORD].lootTier = 3;
     e[EN_COLOSSUS].lootTier = 4;
+    for (int i : {EN_TREANT, EN_GOLEM, EN_OGRE, EN_ASHGUARD, EN_SMITHGOLEM}) e[i].elite = true;
     return e;
 }
 
@@ -343,6 +344,7 @@ const ClassDef& classDef(int c) {
 
 const ItemDef& itemDef(int id) {
     const auto& it = items().items;
+    id = itemBase(id);
     if (id < 0 || id >= int(it.size())) return it[0];
     return it[id];
 }
@@ -414,4 +416,129 @@ V4 tierColor(int tier, bool unique) {
     if (tier <= 8) return {0.35f, 0.55f, 0.95f, 1};
     if (tier <= 10) return {0.7f, 0.4f, 0.95f, 1};
     return {0.95f, 0.45f, 0.25f, 1};
+}
+
+bool validItem(int id) { return id >= 0 && itemBase(id) < itemCount() && itemQuality(id) <= kMaxQuality; }
+
+int itemLootCat(int id) {
+    const ItemDef& d = itemDef(id);
+    if (d.lootCat >= 0) return d.lootCat;
+    if (d.unique) return LC_WHITE;
+    int t = d.tier + 1;  // tiers are shown to players starting from T1
+    switch (d.cat) {
+        case IC_HPPOT: case IC_MPPOT: return LC_BROWN;
+        case IC_STATPOT: return LC_BLUE;
+        case IC_WEAPON: return t >= 13 ? LC_RED : t >= 10 ? LC_CYAN : t >= 7 ? LC_PURPLE : LC_PINK;
+        case IC_ARMOR: return t >= 14 ? LC_RED : t >= 10 ? LC_CYAN : t >= 7 ? LC_PURPLE : LC_PINK;
+        case IC_ABILITY: return t >= 7 ? LC_RED : t >= 5 ? LC_CYAN : t >= 3 ? LC_PURPLE : LC_PINK;
+        case IC_RING: return t >= 6 ? LC_RED : t >= 5 ? LC_CYAN : t >= 2 ? LC_PURPLE : LC_PINK;
+        default: return LC_BROWN;
+    }
+}
+
+int bagSpriteCell(int lootCat) {
+    // Cyan, gold and orange borrow cells until they get their own art.
+    static const int kCell[LC_COUNT] = {0, 1, 2, 3, 2, 4, 0, 6, 6, 5};
+    return kCell[lootCat < 0 || lootCat >= LC_COUNT ? 0 : lootCat];
+}
+
+V4 lootCatColor(int lootCat) {
+    static const V4 kCol[LC_COUNT] = {{0.8f, 0.6f, 0.4f, 1},  {1, 0.45f, 0.9f, 1},  {0.65f, 0.45f, 1, 1}, {0.4f, 0.85f, 0.45f, 1},
+                                      {0.35f, 0.9f, 1, 1},    {0.4f, 0.55f, 1, 1},  {1, 0.82f, 0.25f, 1}, {1, 0.6f, 0.2f, 1},
+                                      {1, 0.3f, 0.3f, 1},     {0.92f, 0.95f, 1, 1}};
+    return kCol[lootCat < 0 || lootCat >= LC_COUNT ? 0 : lootCat];
+}
+
+const char* qualityName(int q) {
+    static const char* kNames[kMaxQuality + 1] = {"ОБЫЧНОЕ", "НЕОБЫЧНОЕ", "РЕДКОЕ", "ЛЕГЕНДАРНОЕ", "БОЖЕСТВЕННОЕ"};
+    return kNames[std::max(0, std::min(q, kMaxQuality))];
+}
+
+V4 qualityColor(int q) {
+    static const V4 kCol[kMaxQuality + 1] = {{0.7f, 0.7f, 0.75f, 1}, {0.4f, 0.9f, 0.45f, 1}, {0.4f, 0.65f, 1, 1},
+                                             {1, 0.65f, 0.2f, 1},    {1, 0.45f, 0.85f, 1}};
+    return kCol[std::max(0, std::min(q, kMaxQuality))];
+}
+
+namespace {
+
+// ---- Drop chances. All loot balance lives here.
+// From the design doc (starting values for this project):
+constexpr float kConsumableChance = 0.20f;      // any enemy: one HP or MP potion
+constexpr float kStarterGearChance = 0.08f;     // starting-zone enemy: one piece of gear
+constexpr float kMidGearChance = 0.05f;         // mid-zone enemy: one piece of gear
+constexpr float kEliteStatPotChance = 0.05f;    // elite enemy: one stat potion
+constexpr float kBossStatPotChance = 1.0f;      // boss with a guaranteed reward: one stat potion
+constexpr float kDungeonBossHighGearChance = 0.15f;  // dungeon boss: one piece of high gear
+constexpr float kEndgameWeaponChance = 0.025f;  // endgame boss, per specific top weapon
+constexpr float kEndgameArmorChance = 0.05f;    // per specific top armor
+constexpr float kEndgameAbilityChance = 0.009f; // per specific top ability
+constexpr float kEndgameRingChance = 0.019f;    // per specific top ring
+constexpr float kUniqueChance = 0.011f;         // per specific unique of the boss
+// Not in the doc: pet eggs (0.5%), set items (2%) and gold rewards (5%) have no items yet.
+// Bosses also roll gear of their own level a few times so progression keeps flowing.
+constexpr int kBossGearRolls = 3;
+constexpr float kBossGearChance = 0.6f;
+constexpr float kFavourWeight = 4.0f;  // items the hero's class can use are this much likelier
+
+struct TierRange {
+    int lo, hi;
+};
+
+LootGroup gearGroup(float chance, TierRange w, TierRange ab, TierRange ar, TierRange rg, int favourCls) {
+    LootGroup g{chance, {}};
+    const ClassDef* c = favourCls >= 0 ? &classDef(favourCls) : nullptr;
+    auto add = [&](float share, int types, TierRange r, int maxTier, int (*id)(int, int), int classType) {
+        r.hi = std::max(0, std::min(r.hi, maxTier - 1));
+        r.lo = std::max(0, std::min(r.lo, r.hi));
+        float each = share / float(types * (r.hi - r.lo + 1));
+        for (int t = 0; t < types; ++t)
+            for (int k = r.lo; k <= r.hi; ++k)
+                g.items.push_back({id(t, k), each * (c && (classType < 0 || t == classType) ? kFavourWeight : 1.0f)});
+    };
+    add(0.35f, WT_COUNT, w, kWeaponTiers, weaponId, c ? int(c->weapon) : 0);
+    add(0.20f, AB_COUNT, ab, kAbilityTiers, abilityId, c ? int(c->ability) : 0);
+    add(0.25f, AT_COUNT, ar, kArmorTiers, armorId, c ? int(c->armor) : 0);
+    add(0.20f, ST_COUNT, rg, kRingTiers, ringId, -1);
+    return g;
+}
+
+}  // namespace
+
+std::vector<LootGroup> lootTable(int enemyType, int favourCls) {
+    const EnemyDef& d = enemyDefs()[enemyType];
+    const int lt = d.lootTier;
+    std::vector<LootGroup> t;
+    if (!d.boss) {
+        t.push_back({kConsumableChance, {{hpPotId(), 0.7f}, {mpPotId(), 0.3f}}});
+        // Gear around the zone level; the bag colour follows whatever is picked.
+        t.push_back(gearGroup(lt <= 1 ? kStarterGearChance : kMidGearChance, {lt * 2 - 1, lt * 2 + 1}, {lt - 1, lt},
+                              {lt * 2 - 1, lt * 2 + 1}, {lt - 1, lt}, favourCls));
+        if (d.elite) {
+            LootGroup pots{kEliteStatPotChance, {}};
+            for (int s = 0; s < ST_COUNT; ++s) pots.items.push_back({statPotId(s), 1});
+            t.push_back(pots);
+        }
+        return t;
+    }
+    const bool endgame = enemyType == EN_BOSS;
+    const bool dungeonBoss = d.zone >= Z_DUNGEON && d.zone < Z_REALM_BOSS;
+    // Regular boss gear stays below the red tiers; red only comes from the endgame boss's own rows.
+    for (int k = 0; k < kBossGearRolls; ++k)
+        t.push_back(gearGroup(kBossGearChance, {lt * 2, std::min(lt * 2 + 2, 11)}, {lt, std::min(lt + 1, 5)},
+                              {lt * 2, std::min(lt * 2 + 2, 12)}, {lt, std::min(lt + 1, 4)}, favourCls));
+    if (endgame || dungeonBoss) {
+        LootGroup pots{kBossStatPotChance, {}};
+        for (int s = 0; s < ST_COUNT; ++s) pots.items.push_back({statPotId(s), 1});
+        t.push_back(pots);
+    }
+    if (dungeonBoss) t.push_back(gearGroup(kDungeonBossHighGearChance, {9, 11}, {4, 5}, {9, 12}, {4, 4}, favourCls));
+    if (endgame) {
+        for (int w = 0; w < WT_COUNT; ++w) t.push_back({kEndgameWeaponChance, {{weaponId(w, kWeaponTiers - 1), 1}}});
+        for (int a = 0; a < AT_COUNT; ++a) t.push_back({kEndgameArmorChance, {{armorId(a, kArmorTiers - 1), 1}}});
+        for (int a = 0; a < AB_COUNT; ++a) t.push_back({kEndgameAbilityChance, {{abilityId(a, kAbilityTiers - 1), 1}}});
+        for (int s = 0; s < ST_COUNT; ++s) t.push_back({kEndgameRingChance, {{ringId(s, kRingTiers - 1), 1}}});
+    }
+    for (int u : d.uniques) t.push_back({kUniqueChance, {{u, 1}}});
+    return t;
 }

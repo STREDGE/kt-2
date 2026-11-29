@@ -21,4 +21,4 @@ APK: нужны Android SDK (platform 35, NDK, CMake 3.22.1), JDK 17+ и Gradle 
 
 ## Графика
 
-Мешки добычи берутся из `art/loot_bags.png` (7 штук по 32×32, от дешёвого к ценному). После правки картинки: `python3 tools/png_to_inc.py art/loot_bags.png src/game/loot_bags.inc kLootBags`.
+Мешки добычи берутся из `art/loot_bags.png` (7 ячеек по 32×32). Категории мешков, их приоритет и все шансы выпадения — в конце `src/game/content.cpp` (`itemLootCat`, `lootTable`). После правки картинки: `python3 tools/png_to_inc.py art/loot_bags.png src/game/loot_bags.inc kLootBags`.
