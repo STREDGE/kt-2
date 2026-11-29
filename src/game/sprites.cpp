@@ -182,8 +182,6 @@ const ClassArt kClassArt[16] = {
 };
 
 #include "loot_bags.inc"
-#include "reef_arrow.inc"
-#include "reef_bow.inc"
 #include "double_shot_arrow.inc"
 #include "double_shot_bow.inc"
 
@@ -308,7 +306,7 @@ void Atlas::build() {
                    float(cy + 8) / kAtlasSize - e};
         tileColor[t] = {sr / 64.0f / 255.0f, sg / 64.0f / 255.0f, sb / 64.0f / 255.0f, 1};
     }
-    // 32x32 art (loot bags, the reef bow and its arrow) is copied pixel for pixel from art/*.png,
+    // 32x32 art (loot bags, the double-shot bow and its arrow) is copied pixel for pixel from art/*.png,
     // in a row of square cells below the tiles.
     int by0 = ty0 + 16, bigCell = 0;
     auto big = [&](SpriteId id, const unsigned char* src, int srcW, int srcX, int size) {
@@ -323,8 +321,6 @@ void Atlas::build() {
     };
     for (int i = 0; i < kLootBagsW / kLootBagsH && i <= SP_BAG_RED - SP_BAG_BROWN; ++i)
         big(SpriteId(SP_BAG_BROWN + i), kLootBags, kLootBagsW, i * kLootBagsH, kLootBagsH);
-    big(SP_I_REEFBOW, kReefBow, kReefBowW, 0, kReefBowH);
-    big(SP_P_REEF, kReefArrow, kReefArrowW, 0, kReefArrowH);
     big(SP_I_BOW_UT, kDoubleShotBow, kDoubleShotBowW, 0, kDoubleShotBowH);
     big(SP_P_ARROW_UT, kDoubleShotArrow, kDoubleShotArrowW, 0, kDoubleShotArrowH);
     tex = createTextureRGBA(kAtlasSize, kAtlasSize, px.data(), true);

@@ -61,7 +61,6 @@ struct Bullet {
     int srcType = -1;
     std::vector<uint16_t> hit;
 };
-static_assert(SP_P_REEF < 256, "projectile sprites must fit Bullet::spr");
 
 struct Bag {
     uint16_t id = 0;

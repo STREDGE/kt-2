@@ -226,10 +226,9 @@ ItemTable buildItems() {
     }
     // Items added after the first release go last so the ids in old saves keep their meaning.
     {
-        // Two straight piercing arrows side by side.
-        ItemDef d = weapon("CORAL BOW", WT_BOW, 8, 80, 110, 2, 0, SP_P_REEF, "ДВЕ СТРЕЛЫ РЯДОМ");
-        d.icon = SP_I_REEFBOW;
-        uniq(EN_CRYPTKEEPER, d);
+        // Reserved: id of a removed bow. The empty slot keeps the ids of every later item unchanged,
+        // and validItem() drops it from old saves.
+        it.push_back(ItemDef{});
     }
     t.weaponX = int(it.size());
     for (int w = 0; w < WT_COUNT; ++w)
@@ -473,7 +472,10 @@ V4 tierColor(int tier, bool unique) {
     return {0.95f, 0.45f, 0.25f, 1};
 }
 
-bool validItem(int id) { return id >= 0 && itemBase(id) < itemCount() && itemQuality(id) <= kMaxQuality; }
+bool validItem(int id) {
+    if (id < 0 || itemBase(id) >= itemCount() || itemQuality(id) > kMaxQuality) return false;
+    return itemBase(id) == 0 || itemDef(id).cat != IC_NONE;  // reserved empty slots are not items
+}
 
 int itemLootCat(int id) {
     const ItemDef& d = itemDef(id);

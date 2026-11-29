@@ -98,7 +98,8 @@ void Game::loadChar() {
     Player& p = sim_.me();
     p.level = c.level; p.xp = c.xp; p.totalXp = c.totalXp; p.kills = c.kills; p.bossKills = c.bossKills;
     p.dungeons = c.dungeons; p.hpPots = c.hpPots; p.mpPots = c.mpPots; p.stats = c.stats;
-    for (int i = 0; i < ES_COUNT; ++i) p.equip[i] = validItem(c.equip[i]) ? c.equip[i] : 0;
+    // An item that no longer exists falls back to the starting gear spawnLocal put on.
+    for (int i = 0; i < ES_COUNT; ++i) p.equip[i] = validItem(c.equip[i]) ? c.equip[i] : p.equip[i];
     for (int i = 0; i < kInvSize; ++i) p.inv[i] = validItem(c.inv[i]) ? c.inv[i] : 0;
     p.hp = p.maxHp();
     p.mp = float(p.maxMp());

@@ -12,7 +12,7 @@ enum Ev : uint8_t {
 };
 enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
-constexpr uint8_t kVersion = 8;
+constexpr uint8_t kVersion = 9;
 constexpr float kPlayerR = 0.35f;
 constexpr int kDummyHp = 100000000;  // dev panel training dummy
 
