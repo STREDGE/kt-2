@@ -16,6 +16,7 @@ enum AbilityKind {
 };
 enum StatId { ST_HP, ST_MP, ST_ATT, ST_DEF, ST_SPD, ST_DEX, ST_VIT, ST_WIS, ST_COUNT };
 enum ItemCat { IC_NONE, IC_WEAPON, IC_ABILITY, IC_ARMOR, IC_RING, IC_HPPOT, IC_MPPOT, IC_STATPOT };
+enum WeaponSpecial { WS_NONE, WS_CONVERGE };
 enum EquipSlot { ES_WEAPON, ES_ABILITY, ES_ARMOR, ES_RING, ES_COUNT };
 
 constexpr int kWeaponTiers = 13, kAbilityTiers = 7, kArmorTiers = 14, kRingTiers = 7;
@@ -70,6 +71,7 @@ struct ItemDef {
     bool unique = false;
     int lootCat = -1;     // explicit bag category (LootCat), -1 = derived from category and tier
     int minQuality = 0;   // e.g. 2 for shiny versions of uniques
+    int special = WS_NONE;  // weapon firing pattern beyond plain shots/spread
     SpriteId icon = SP_I_RING;
     int dmgMin = 0, dmgMax = 0;
     int shots = 0;      // weapon override, 0 = weapon default

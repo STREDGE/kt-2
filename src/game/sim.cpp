@@ -12,7 +12,7 @@ enum Ev : uint8_t {
 };
 enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
-constexpr uint8_t kVersion = 5;
+constexpr uint8_t kVersion = 6;
 constexpr float kPlayerR = 0.35f;
 
 float angleTo(V2 a, V2 b) { return std::atan2(b.y - a.y, b.x - a.x); }
@@ -692,6 +692,34 @@ void Sim::fireWeapon(const Player& p, float aim, bool cosmetic) {
     float gap = w.shots > 0 ? (w.spread == 0 ? 0.25f : 0.0f) : wd.gap;
     SpriteId proj = w.proj != SP_COUNT ? w.proj : wd.proj;
     V2 dir{std::cos(aim), std::sin(aim)}, side{-dir.y, dir.x};
+    if (w.special == WS_CONVERGE) {
+        // Two arrows leave 20 degrees apart and curve back along circular arcs, crossing 5 tiles ahead.
+        // Forward distance after t seconds is R * (sin(th) - sin(th - om * t)), which gives the
+        // times for the 4.3-5.7 tile bonus window and the 7 tile range.
+        const float th = 20 * DEG, cross = 5.0f, speed = 15.0f, range = 7.0f;
+        const float R = cross / (2 * std::sin(th)), om = speed / R;
+        auto timeAt = [&](float fwd) { return (th - std::asin(std::sin(th) - fwd / R)) / om; };
+        for (int s = 0; s < 2; ++s) {
+            float sg = s == 0 ? -1.0f : 1.0f;
+            Bullet b;
+            b.pos = p.pos + dir * 0.3f;
+            b.vel = V2{std::cos(aim + sg * th), std::sin(aim + sg * th)} * speed;
+            b.angVel = -sg * om;
+            b.life = b.maxLife = timeAt(range);
+            b.sweetT0 = timeAt(4.3f);
+            b.sweetT1 = timeAt(5.7f);
+            b.sweetMul = 1.3f;
+            b.spr = uint8_t(proj);
+            b.size = 0.8f;
+            b.pierce = true;
+            b.cosmetic = cosmetic;
+            int base = w.dmgMin + int(rng_.f01() * (w.dmgMax - w.dmgMin + 1));
+            b.dmg = int(base * (0.5f + st.att / 50.0f)) * (debugStrong ? 40 : 1);
+            bullets.push_back(b);
+        }
+        if (!cosmetic) sfx(Sfx::Whoosh, 0.35f, 0.9f + rng_.f01() * 0.2f);
+        return;
+    }
     for (int s = 0; s < shots; ++s) {
         float k = s - (shots - 1) * 0.5f;
         float a = aim + k * spread * DEG;
@@ -1168,7 +1196,10 @@ void Sim::updateBullets(float dt) {
                 if (already) continue;
                 b.hit.push_back(e.id);
                 if (!b.cosmetic) {
-                    hitEnemy(e, b.dmg, true);
+                    float elapsed = b.maxLife - b.life;
+                    bool sweet = b.sweetMul > 0 && elapsed >= b.sweetT0 && elapsed <= b.sweetT1;
+                    if (sweet) hitEnemy(e, int(b.dmg * b.sweetMul), true, V4{1, 0.55f, 0.8f, 1});
+                    else hitEnemy(e, b.dmg, true);
                     if (role == Role::Host && e.hp <= 0) {
                         killEnemy(k);
                         if (!b.pierce) dead = true;

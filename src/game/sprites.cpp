@@ -182,6 +182,8 @@ const ClassArt kClassArt[16] = {
 };
 
 #include "loot_bags.inc"
+#include "reef_arrow.inc"
+#include "reef_bow.inc"
 
 constexpr int kAtlasSize = 512;
 constexpr int kCell = 10;
@@ -304,18 +306,22 @@ void Atlas::build() {
                    float(cy + 8) / kAtlasSize - e};
         tileColor[t] = {sr / 64.0f / 255.0f, sg / 64.0f / 255.0f, sb / 64.0f / 255.0f, 1};
     }
-    // Loot bags are copied pixel for pixel from art/loot_bags.png: square cells side by side, below the tiles.
-    int by0 = ty0 + 16;
-    const int bagCell = kLootBagsH, bagCount = kLootBagsW / bagCell;
-    for (int i = 0; i < bagCount && i <= SP_BAG_RED - SP_BAG_BROWN; ++i) {
-        int cx = 4 + i * (bagCell + 2), cy = by0;
-        for (int y = 0; y < bagCell; ++y)
-            for (int x = 0; x < bagCell; ++x) {
-                const unsigned char* s = &kLootBags[(size_t(y) * kLootBagsW + i * bagCell + x) * 4];
+    // 32x32 art (loot bags, the reef bow and its arrow) is copied pixel for pixel from art/*.png,
+    // in a row of square cells below the tiles.
+    int by0 = ty0 + 16, bigCell = 0;
+    auto big = [&](SpriteId id, const unsigned char* src, int srcW, int srcX, int size) {
+        int cx = 4 + bigCell++ * (size + 2), cy = by0;
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x) {
+                const unsigned char* s = &src[(size_t(y) * srcW + srcX + x) * 4];
                 if (s[3]) setPx(px, cx + x, cy + y, s[0], s[1], s[2], s[3]);
             }
-        sprite[SP_BAG_BROWN + i] = {float(cx) / kAtlasSize, float(cy) / kAtlasSize, float(cx + bagCell) / kAtlasSize,
-                                    float(cy + bagCell) / kAtlasSize};
-    }
+        sprite[id] = {float(cx) / kAtlasSize, float(cy) / kAtlasSize, float(cx + size) / kAtlasSize,
+                      float(cy + size) / kAtlasSize};
+    };
+    for (int i = 0; i < kLootBagsW / kLootBagsH && i <= SP_BAG_RED - SP_BAG_BROWN; ++i)
+        big(SpriteId(SP_BAG_BROWN + i), kLootBags, kLootBagsW, i * kLootBagsH, kLootBagsH);
+    big(SP_I_REEFBOW, kReefBow, kReefBowW, 0, kReefBowH);
+    big(SP_P_REEF, kReefArrow, kReefArrowW, 0, kReefArrowH);
     tex = createTextureRGBA(kAtlasSize, kAtlasSize, px.data(), true);
 }

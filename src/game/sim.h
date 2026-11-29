@@ -53,12 +53,14 @@ struct Enemy {
 struct Bullet {
     V2 pos, vel;
     float life = 0, maxLife = 0, angVel = 0, size = 0.6f;
+    float sweetT0 = 0, sweetT1 = 0, sweetMul = 0;  // bonus damage while elapsed time is in [T0, T1]
     int dmg = 0;
     uint8_t spr = 0;
     bool enemy = false, pierce = false, cosmetic = false;
     int srcType = -1;
     std::vector<uint16_t> hit;
 };
+static_assert(SP_P_REEF < 256, "projectile sprites must fit Bullet::spr");
 
 struct Bag {
     uint16_t id = 0;
