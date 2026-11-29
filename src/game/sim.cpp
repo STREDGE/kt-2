@@ -12,7 +12,7 @@ enum Ev : uint8_t {
 };
 enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
-constexpr uint8_t kVersion = 6;
+constexpr uint8_t kVersion = 7;
 constexpr float kPlayerR = 0.35f;
 
 float angleTo(V2 a, V2 b) { return std::atan2(b.y - a.y, b.x - a.x); }

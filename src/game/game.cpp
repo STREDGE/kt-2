@@ -965,8 +965,8 @@ void Game::slot(float x, float y, float s, uint16_t item, int action, bool selec
             tint = st[d.sub & 7];
         }
         icon(x + s * 0.08f, y + s * 0.08f, s * 0.84f, d.icon, tint);
-        if (d.unique) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "*", kGold, Align::Right);
-        else if (gear) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "T" + std::to_string(d.tier + 1), tc, Align::Right);
+        if (d.unique && gear) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "UT", kGold, Align::Right);
+        else if (gear) r_.text(x + s - 3, y + s - s * 0.26f, s * 0.18f, "T" + std::to_string(d.tier), tc, Align::Right);
         // One pip per enchantment slot, in the quality colour.
         int q = itemQuality(item);
         for (int k = 0; k < q; ++k) r_.rect(x + 4 + k * s * 0.11f, y + 6, s * 0.08f, s * 0.08f, qualityColor(q));
@@ -1135,11 +1135,13 @@ void Game::renderInventory() {
         const ItemDef& d = itemDef(p.inv[selInv_]);
         r_.text(ix, ty, px, d.name, tierColor(d.tier, d.unique));
         ty += px * 1.8f;
-        if (d.unique) line("ОСОБЫЙ ПРЕДМЕТ", kGold);
-        else if (d.cat <= IC_RING && d.cat != IC_NONE) line("УРОВЕНЬ T" + std::to_string(d.tier + 1), kGray);
         if (slotForItem(p.inv[selInv_]) >= 0) {
+            // The main label is the tier (T0, T1, ...) or UT for untiered uniques; quality is just a slot count.
+            static const char* kSlotWord[] = {"", "ОРУЖИЕ", "СПОСОБНОСТЬ", "БРОНЯ", "КОЛЬЦО"};
+            line((d.unique ? std::string("UT") : "T" + std::to_string(d.tier)) + " - " + kSlotWord[d.cat],
+                 d.unique ? kGold : kGray);
             int q = itemQuality(p.inv[selInv_]);
-            line(std::string(qualityName(q)) + ", СЛОТОВ: " + std::to_string(q), qualityColor(q));
+            line("СЛОТЫ ЗАЧАРОВАНИЯ: " + std::to_string(q), q ? qualityColor(q) : kGray);
         }
         if (d.dmgMax) line("УРОН " + std::to_string(d.dmgMin) + "-" + std::to_string(d.dmgMax), kWhite);
         if (d.shots > 1) line("ВЫСТРЕЛОВ: " + std::to_string(d.shots), kWhite);

@@ -19,7 +19,8 @@ enum ItemCat { IC_NONE, IC_WEAPON, IC_ABILITY, IC_ARMOR, IC_RING, IC_HPPOT, IC_M
 enum WeaponSpecial { WS_NONE, WS_CONVERGE };
 enum EquipSlot { ES_WEAPON, ES_ABILITY, ES_ARMOR, ES_RING, ES_COUNT };
 
-constexpr int kWeaponTiers = 13, kAbilityTiers = 7, kArmorTiers = 14, kRingTiers = 7;
+// Tiers start at T0. Weapons reach T14, armor T15, abilities T7, rings T6.
+constexpr int kWeaponTiers = 15, kAbilityTiers = 8, kArmorTiers = 16, kRingTiers = 7;
 constexpr int kInvSize = 8;
 
 // Loot bag categories, from lowest to highest priority: a bag takes the highest category among its items.
@@ -185,7 +186,6 @@ bool validItem(int id);
 int itemLootCat(int id);
 int bagSpriteCell(int lootCat);  // cell in art/loot_bags.png
 V4 lootCatColor(int lootCat);
-const char* qualityName(int q);
 V4 qualityColor(int q);
 // Loot tables per enemy type; favourCls (or -1) raises the weight of items that class can use.
 std::vector<LootGroup> lootTable(int enemyType, int favourCls);
