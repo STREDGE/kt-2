@@ -207,7 +207,7 @@ ItemTable buildItems() {
     }
     // Items added after the first release go last so the ids in old saves keep their meaning.
     {
-        ItemDef d = weapon("РИФОВЫЙ ЛУК", WT_BOW, 8, 80, 110, 2, 0, SP_P_REEF, "СХОДЯТСЯ НА 5 КЛ.: X1.3");
+        ItemDef d = weapon("CORRAL BOW", WT_BOW, 8, 80, 110, 2, 0, SP_P_REEF, "СХОДЯТСЯ НА 5 КЛ.: X1.3");
         d.icon = SP_I_REEFBOW;
         d.special = WS_CONVERGE;
         uniq(EN_CRYPTKEEPER, d);
