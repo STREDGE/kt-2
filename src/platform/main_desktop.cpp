@@ -109,11 +109,11 @@ int main(int argc, char** argv) {
     SDL_GL_GetDrawableSize(win, &dw, &dh);
     if (!game.init(dw, dh, &gAudio, touchUi, ".")) return 1;
     game.setBot(bot);
+    if (bow) game.debugBow();  // before autoHost, which creates the hero
     if (hostCls >= 0 || hostCls == -2) game.autoHost(hostCls < 0 ? -1 : hostCls);
     if (joinCls >= 0) game.autoJoin(joinIp, joinCls);
     if (dungeon >= 0) game.debugDungeon(dungeon);
     if (strong) game.debugStrong();
-    if (bow) game.debugBow();
     SDL_StartTextInput();
 
     Uint64 last = SDL_GetPerformanceCounter();
