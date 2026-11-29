@@ -100,6 +100,9 @@ bool initDisplay(Engine& e) {
     if (!e.gameReady) {
         const char* dir = e.app->activity->internalDataPath;
         e.gameReady = e.game.init(e.width, e.height, &e.audio, true, dir ? dir : ".");
+#ifdef REALM_DEMO_BOW
+        e.game.debugBow();  // demo build: new archers start with the double-shot bow
+#endif
     } else {
         e.game.resize(e.width, e.height);
     }

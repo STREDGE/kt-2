@@ -19,6 +19,7 @@
 Клавиатура: WASD, мышь — прицел и огонь, пробел — умение, 1/2 — зелья, Q/E — поворот камеры, I — сумка.
 
 APK: нужны Android SDK (platform 35, NDK, CMake 3.22.1), JDK 17+ и Gradle 8.10 — `gradle -p android assembleRelease`.
+Демо-сборка, где новый стрелок сразу получает лук с двойным выстрелом: `gradle -p android assembleRelease -PdemoBow=ON` (на компьютере — флаг `--bow`).
 
 ## Спрайты из PNG
 

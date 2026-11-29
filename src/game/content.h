@@ -141,6 +141,7 @@ int ringId(int stat, int tier);
 int hpPotId();
 int mpPotId();
 int statPotId(int stat);
+int doubleShotBowId();
 bool canEquip(int cls, int id, int slot);
 int slotForItem(int id);
 const std::vector<EnemyDef>& enemyDefs();

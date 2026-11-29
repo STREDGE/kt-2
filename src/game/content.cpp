@@ -111,6 +111,7 @@ struct ItemTable {
     std::vector<ItemDef> items;
     int weapon0, ability0, armor0, ring0, unique0, hppot, mppot, statpot0;
     std::vector<int> uniquesOf[EN_COUNT];
+    int doubleShotBow = 0;
 };
 
 ItemTable buildItems() {
@@ -224,6 +225,7 @@ ItemTable buildItems() {
         d.projLife = 0.42f;
         d.rateMul = 1.25f;
         d.xpBonus = 7;
+        t.doubleShotBow = int(it.size());
         uniq(EN_THORNLORD, d);
     }
     return t;
@@ -376,6 +378,7 @@ int ringId(int stat, int tier) { return items().ring0 + stat * kRingTiers + std:
 int hpPotId() { return items().hppot; }
 int mpPotId() { return items().mppot; }
 int statPotId(int stat) { return items().statpot0 + stat; }
+int doubleShotBowId() { return items().doubleShotBow; }
 
 int slotForItem(int id) {
     switch (itemDef(id).cat) {

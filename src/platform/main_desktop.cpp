@@ -55,7 +55,7 @@ void writePPM(const std::string& path, int w, int h) {
 
 int main(int argc, char** argv) {
     int W = 1480, H = 924;
-    bool touchUi = false, bot = false, strong = false;
+    bool touchUi = false, bot = false, strong = false, bow = false;
     int hostCls = -1, joinCls = -1, dungeon = -1;
     std::string joinIp, shotDir;
     int frames = 0, every = 60;
@@ -65,6 +65,7 @@ int main(int argc, char** argv) {
         else if (a == "--bot") bot = true;
         else if (a == "--classes") hostCls = -2;
         else if (a == "--strong") strong = true;
+        else if (a == "--bow") bow = true;
         else if (a == "--dungeon" && i + 1 < argc) dungeon = std::atoi(argv[++i]);
         else if (a == "--host" && i + 1 < argc) hostCls = std::atoi(argv[++i]);
         else if (a == "--join" && i + 2 < argc) { joinIp = argv[++i]; joinCls = std::atoi(argv[++i]); }
@@ -112,6 +113,7 @@ int main(int argc, char** argv) {
     if (joinCls >= 0) game.autoJoin(joinIp, joinCls);
     if (dungeon >= 0) game.debugDungeon(dungeon);
     if (strong) game.debugStrong();
+    if (bow) game.debugBow();
     SDL_StartTextInput();
 
     Uint64 last = SDL_GetPerformanceCounter();

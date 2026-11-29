@@ -8,3 +8,4 @@ android/local.properties
 last_ip.txt
 account.txt
 account.txt.tmp
+*.apk

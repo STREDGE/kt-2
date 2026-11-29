@@ -136,6 +136,7 @@ public:
     float announceT = 0;
     std::vector<std::string> hostIps;
     bool debugStrong = false;  // desktop test builds only
+    bool debugBow = false;     // desktop: archers start with the double-shot bow
 
     bool startHost(uint32_t seed);
     bool startClient(const std::string& ip);

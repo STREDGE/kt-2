@@ -205,6 +205,7 @@ void Sim::spawnLocal(int cls) {
     const ClassDef& c = classDef(cls);
     p.stats = c.base;
     p.equip[ES_WEAPON] = uint16_t(weaponId(c.weapon, 0));
+    if (debugBow && canEquip(cls, doubleShotBowId(), ES_WEAPON)) p.equip[ES_WEAPON] = uint16_t(doubleShotBowId());
     p.equip[ES_ABILITY] = uint16_t(abilityId(c.ability, 0));
     p.equip[ES_ARMOR] = uint16_t(armorId(c.armor, 0));
     p.hp = p.maxHp();

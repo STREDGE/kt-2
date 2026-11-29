@@ -14,4 +14,8 @@ set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -u ANativeActivity_o
 
 add_library(realm SHARED ${CORE_SOURCES} ${ROOT}/src/platform/android_main.cpp)
 target_compile_options(realm PRIVATE -O2 -Wall -Wno-unused-parameter)
+option(REALM_DEMO_BOW "New archers start with the double-shot bow" OFF)
+if(REALM_DEMO_BOW)
+  target_compile_definitions(realm PRIVATE REALM_DEMO_BOW)
+endif()
 target_link_libraries(realm native_app_glue android log EGL GLESv3 aaudio m)
