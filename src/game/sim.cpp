@@ -12,7 +12,7 @@ enum Ev : uint8_t {
 };
 enum Buff : uint8_t { BF_AEGIS, BF_SONG, BF_GUARD };
 constexpr uint16_t kMagic = 0x4D52;
-constexpr uint8_t kVersion = 7;
+constexpr uint8_t kVersion = 8;
 constexpr float kPlayerR = 0.35f;
 constexpr int kDummyHp = 100000000;  // dev panel training dummy
 
@@ -710,34 +710,6 @@ void Sim::fireWeapon(const Player& p, float aim, bool cosmetic) {
     float gap = w.shots > 0 ? (w.spread == 0 ? 0.25f : 0.0f) : wd.gap;
     SpriteId proj = w.proj != SP_COUNT ? w.proj : wd.proj;
     V2 dir{std::cos(aim), std::sin(aim)}, side{-dir.y, dir.x};
-    if (w.special == WS_CONVERGE) {
-        // Two arrows leave 20 degrees apart and curve back along circular arcs, crossing 5 tiles ahead.
-        // Forward distance after t seconds is R * (sin(th) - sin(th - om * t)), which gives the
-        // times for the 4.3-5.7 tile bonus window and the 7 tile range.
-        const float th = 20 * DEG, cross = 5.0f, speed = 15.0f, range = 7.0f;
-        const float R = cross / (2 * std::sin(th)), om = speed / R;
-        auto timeAt = [&](float fwd) { return (th - std::asin(std::sin(th) - fwd / R)) / om; };
-        for (int s = 0; s < 2; ++s) {
-            float sg = s == 0 ? -1.0f : 1.0f;
-            Bullet b;
-            b.pos = p.pos + dir * 0.3f;
-            b.vel = V2{std::cos(aim + sg * th), std::sin(aim + sg * th)} * speed;
-            b.angVel = -sg * om;
-            b.life = b.maxLife = timeAt(range);
-            b.sweetT0 = timeAt(4.3f);
-            b.sweetT1 = timeAt(5.7f);
-            b.sweetMul = 1.3f;
-            b.spr = uint8_t(proj);
-            b.size = 0.8f;
-            b.pierce = true;
-            b.cosmetic = cosmetic;
-            int base = w.dmgMin + int(rng_.f01() * (w.dmgMax - w.dmgMin + 1));
-            b.dmg = int(base * (0.5f + st.att / 50.0f)) * (debugStrong ? 40 : 1);
-            bullets.push_back(b);
-        }
-        if (!cosmetic) sfx(Sfx::Whoosh, 0.35f, 0.9f + rng_.f01() * 0.2f);
-        return;
-    }
     for (int s = 0; s < shots; ++s) {
         float k = s - (shots - 1) * 0.5f;
         float a = aim + k * spread * DEG;
@@ -1348,7 +1320,7 @@ void Sim::updateBullets(float dt) {
                 }
             }
         } else if (!dead) {
-            bulletHitsEnemies(b, from, b.pos, step, dead);
+            bulletHitsEnemies(b, from, b.pos, dead);
         }
         if (expired) dead = true;
         if (dead) {
@@ -1363,9 +1335,7 @@ void Sim::updateBullets(float dt) {
 // Player projectiles test the whole segment travelled this step, so fast arrows cannot skip over a target.
 // Each projectile keeps its own list of enemies it already struck: a piercing shot hits every enemy once,
 // and enemies are hit in the order the shot reaches them.
-void Sim::bulletHitsEnemies(Bullet& b, V2 from, V2 to, float step, bool& dead) {
-    // Flight time at the end of this step (the last step is clipped to the lifetime).
-    float elapsedEnd = std::min(b.maxLife, b.maxLife - b.life);
+void Sim::bulletHitsEnemies(Bullet& b, V2 from, V2 to, bool& dead) {
     V2 seg = to - from;
     float len2 = seg.x * seg.x + seg.y * seg.y;
     struct Cand {
@@ -1387,12 +1357,7 @@ void Sim::bulletHitsEnemies(Bullet& b, V2 from, V2 to, float step, bool& dead) {
         if (!b.cosmetic) {
             for (size_t k = 0; k < enemies.size(); ++k) {
                 if (enemies[k].id != c.id) continue;
-                // Defence is applied to every hit separately. Bonus window (e.g. converging arrows) is checked
-                // at the moment along this step where the projectile reaches the enemy.
-                float elapsed = elapsedEnd - step * (1 - c.t);
-                bool sweet = b.sweetMul > 0 && elapsed >= b.sweetT0 && elapsed <= b.sweetT1;
-                if (sweet) hitEnemy(enemies[k], int(b.dmg * b.sweetMul), true, V4{1, 0.55f, 0.8f, 1});
-                else hitEnemy(enemies[k], b.dmg, true);
+                hitEnemy(enemies[k], b.dmg, true);  // defence is applied to every hit separately
                 if (role == Role::Host && enemies[k].hp <= 0) killEnemy(k);
                 break;
             }
