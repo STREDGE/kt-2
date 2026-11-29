@@ -31,7 +31,7 @@ void Account::load(const std::string& path) {
         }
     }
     for (auto& v : vault)
-        if (v >= itemCount()) v = 0;
+        if (!validItem(v)) v = 0;
     ensureStarters();
 }
 

@@ -54,12 +54,14 @@ struct Enemy {
 struct Bullet {
     V2 pos, vel;
     float life = 0, maxLife = 0, angVel = 0, size = 0.6f;
+    float sweetT0 = 0, sweetT1 = 0, sweetMul = 0;  // bonus damage while elapsed time is in [T0, T1]
     int dmg = 0;
     uint8_t spr = 0;
     bool enemy = false, pierce = false, cosmetic = false;
     int srcType = -1;
     std::vector<uint16_t> hit;
 };
+static_assert(SP_P_REEF < 256, "projectile sprites must fit Bullet::spr");
 
 struct Bag {
     uint16_t id = 0;
@@ -200,6 +202,7 @@ private:
     void killEnemy(size_t i);
     void dropLoot(const Enemy& e);
     void spawnBag(V2 at, const std::vector<uint16_t>& items, int owner = -1);
+    int rollQuality(int item);
     std::vector<uint16_t> rollLoot(const Enemy& e, int favourCls);
     void sendBag(const Bag& b);
     void spawnPortal(V2 at, int kind, int dungeon, float life);
@@ -212,7 +215,7 @@ private:
     void say(const std::string& s);
     void sfx(Sfx s, float vol = 1.0f, float pitch = 1.0f);
     bool moveCircle(V2& pos, V2 delta, float r);
-    void bulletHitsEnemies(Bullet& b, V2 from, V2 to, bool& dead);
+    void bulletHitsEnemies(Bullet& b, V2 from, V2 to, float step, bool& dead);
     int localTierBias() const;
 
     UdpSocket sock_;

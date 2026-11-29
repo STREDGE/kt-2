@@ -13,16 +13,18 @@ enum SpriteId {
     SP_SMITHGOLEM, SP_SMITHGOLEM2, SP_FORGELORD, SP_FORGELORD2,
     // Projectiles (pointing right).
     SP_P_BOLT, SP_P_ARROW, SP_P_SLASH, SP_P_HOLY, SP_P_ORB_R, SP_P_ORB_P, SP_P_ORB_G, SP_P_ORB_Y, SP_P_SHARD,
-    SP_P_STAR, SP_P_DAGGER, SP_P_SPEAR, SP_P_XBOLT, SP_P_STONE, SP_P_WEB, SP_P_FIRE,
-    SP_P_ARROW_UT,  // 32x32 PNG art: arrow of the double-shot bow
+    SP_P_STAR, SP_P_DAGGER, SP_P_SPEAR, SP_P_XBOLT, SP_P_STONE, SP_P_WEB, SP_P_FIRE, SP_P_REEF,
+    SP_P_ARROW_UT,  // arrow of the double-shot bow (art/double_shot_arrow.png)
     // Item icons.
     SP_I_STAFF, SP_I_BOW, SP_I_SWORD, SP_I_WAND, SP_I_DAGGER, SP_I_SPEAR, SP_I_XBOW, SP_I_SLING,
     SP_I_ORB, SP_I_SEED, SP_I_QUIVER, SP_I_TRAP, SP_I_SHIELD, SP_I_RELIC, SP_I_TOME, SP_I_MIRROR, SP_I_CLOAK,
     SP_I_FLASK, SP_I_SPURS, SP_I_BANNER, SP_I_BOMB, SP_I_GEAR, SP_I_PIPE, SP_I_TOTEM,
-    SP_I_ROBE, SP_I_LEATHER, SP_I_PLATE, SP_I_RING, SP_I_HPPOT, SP_I_MPPOT, SP_I_STATPOT,
-    SP_I_BOW_UT,  // 32x32 PNG art: double-shot bow
+    SP_I_ROBE, SP_I_LEATHER, SP_I_PLATE, SP_I_RING, SP_I_HPPOT, SP_I_MPPOT, SP_I_STATPOT, SP_I_REEFBOW,
+    SP_I_BOW_UT,  // double-shot bow (art/double_shot_bow.png)
     // World objects.
-    SP_BAG_BROWN, SP_BAG_PURPLE, SP_BAG_PINK, SP_BAG_RED, SP_BAG_WHITE, SP_TREE, SP_PINE, SP_ROCK, SP_BUSH, SP_FLOWER, SP_PORTAL,
+    // Loot bags from cheapest to most valuable, in the order of art/loot_bags.png.
+    SP_BAG_BROWN, SP_BAG_PINK, SP_BAG_PURPLE, SP_BAG_ELIXIR, SP_BAG_BLUE, SP_BAG_WHITE, SP_BAG_RED,
+    SP_TREE, SP_PINE, SP_ROCK, SP_BUSH, SP_FLOWER, SP_PORTAL,
     SP_PORTAL2, SP_CHEST, SP_FOUNTAIN, SP_TURRET, SP_SPIRIT, SP_TORCH, SP_BONES,
     // Heroes: 16 classes x (idle, walkA, walkB, attack).
     SP_CLASS0,

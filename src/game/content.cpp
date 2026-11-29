@@ -5,10 +5,13 @@
 namespace {
 
 const char* kWeaponTierWords[kWeaponTiers] = {"УЧЕНИКА", "СТРАННИКА", "ЖЕЛЕЗА", "СТАЛИ",  "СЕРЕБРА", "ЧАР", "РУН",
-                                              "ЛУНЫ",    "ГРОЗЫ",     "ЗВЕЗД",  "ДРАКОНА", "НЕБЕС",  "ПЕПЛА"};
-const char* kAbilityTierWords[kAbilityTiers] = {"УЧЕНИКА", "СТРАННИКА", "СТАЛИ", "ЧАР", "РУН", "ЗВЕЗД", "ПЕПЛА"};
+                                              "ЛУНЫ",    "ГРОЗЫ",     "ЗВЕЗД",  "ДРАКОНА", "НЕБЕС",  "ПЕПЛА",
+                                              "ВЕЧНОСТИ", "ПРЕДЕЛА"};
+const char* kAbilityTierWords[kAbilityTiers] = {"УЧЕНИКА", "СТРАННИКА", "СТАЛИ", "ЧАР", "РУН", "ЗВЕЗД", "ПЕПЛА",
+                                                "ВЕЧНОСТИ"};
 const char* kArmorTierWords[kArmorTiers] = {"НОВИЧКА", "ПУТНИКА", "ОХОТНИКА", "СТРАЖИ",  "ВОИНА", "ВЕТЕРАНА", "ЧАР",
-                                            "РУН",     "ЛУНЫ",    "ГРОЗЫ",    "ДРАКОНА", "ТИТАНА", "НЕБЕС", "ПЕПЛА"};
+                                            "РУН",     "ЛУНЫ",    "ГРОЗЫ",    "ДРАКОНА", "ТИТАНА", "НЕБЕС", "ПЕПЛА",
+                                            "ВЕЧНОСТИ", "ПРЕДЕЛА"};
 const char* kRoman[kRingTiers] = {"I", "II", "III", "IV", "V", "VI", "VII"};
 const char* kStatNames[ST_COUNT] = {"ЗДОРОВЬЕ", "МАГИЯ", "АТАКА", "ЗАЩИТА", "СКОРОСТЬ", "ЛОВКОСТЬ", "ЖИВУЧЕСТЬ", "МУДРОСТЬ"};
 const char* kStatGen[ST_COUNT] = {"ЗДОРОВЬЯ", "МАГИИ", "АТАКИ", "ЗАЩИТЫ", "СКОРОСТИ", "ЛОВКОСТИ", "ЖИВУЧЕСТИ", "МУДРОСТИ"};
@@ -107,9 +110,14 @@ std::vector<ClassDef> buildClasses() {
     return c;
 }
 
+// The first release had fewer tiers. Its items keep their ids; tiers added later live in a block
+// appended at the end of the table (see weaponId and friends).
+constexpr int kWeaponTiersV1 = 13, kAbilityTiersV1 = 7, kArmorTiersV1 = 14;
+
 struct ItemTable {
     std::vector<ItemDef> items;
     int weapon0, ability0, armor0, ring0, unique0, hppot, mppot, statpot0;
+    int weaponX, abilityX, armorX;  // appended tiers: weapons T13-T14, abilities T7, armor T14-T15
     std::vector<int> uniquesOf[EN_COUNT];
     int doubleShotBow = 0;
 };
@@ -120,43 +128,45 @@ ItemTable buildItems() {
     it.push_back(ItemDef{});
     const auto& weps = weaponDef(0), &dummy = weps;
     (void)dummy;
-    t.weapon0 = int(it.size());
-    for (int w = 0; w < WT_COUNT; ++w) {
+    auto makeWeapon = [&](int w, int k) {
         const WeaponDef& wd = weaponDef(w);
-        for (int k = 0; k < kWeaponTiers; ++k) {
-            ItemDef d;
-            d.name = wd.noun + " " + kWeaponTierWords[k];
-            d.cat = IC_WEAPON; d.sub = w; d.tier = k; d.icon = wd.icon;
-            d.dmgMin = wd.dmin0 + k * wd.dminStep;
-            d.dmgMax = wd.dmax0 + k * wd.dmaxStep;
-            if (w == WT_BOW && k >= 7) { d.shots = 3; d.spread = 7; }
-            if (w == WT_DAGGER && k >= 9) { d.shots = 2; d.spread = 6; }
-            if (k >= 10) d.bonus.att = k - 9;
-            it.push_back(d);
-        }
-    }
+        ItemDef d;
+        d.name = wd.noun + " " + kWeaponTierWords[k];
+        d.cat = IC_WEAPON; d.sub = w; d.tier = k; d.icon = wd.icon;
+        d.dmgMin = wd.dmin0 + k * wd.dminStep;
+        d.dmgMax = wd.dmax0 + k * wd.dmaxStep;
+        if (w == WT_BOW && k >= 7) { d.shots = 3; d.spread = 7; }
+        if (w == WT_DAGGER && k >= 9) { d.shots = 2; d.spread = 6; }
+        if (k >= 10) d.bonus.att = k - 9;
+        return d;
+    };
+    auto makeAbility = [&](int a, int k) {
+        ItemDef d;
+        d.name = std::string(kAbil[a].noun) + " " + kAbilityTierWords[k];
+        d.cat = IC_ABILITY; d.sub = a; d.tier = k; d.icon = kAbil[a].icon;
+        d.power = kAbil[a].p0 + k * kAbil[a].pStep;
+        d.mpCost = kAbil[a].c0 + k * kAbil[a].cStep;
+        if (k >= 3) d.bonus.wis = k - 2;
+        return d;
+    };
+    auto makeArmor = [&](int a, int k) {
+        ItemDef d;
+        d.name = std::string(kArmorNoun[a]) + " " + kArmorTierWords[k];
+        d.cat = IC_ARMOR; d.sub = a; d.tier = k; d.icon = kArmorIcon[a];
+        if (a == AT_ROBE) { d.bonus.def = 2 + k * 2; d.bonus.mp = 10 + k * 8; d.bonus.wis = k / 2; }
+        if (a == AT_LEATHER) { d.bonus.def = 4 + k * 2; d.bonus.dex = k / 2; d.bonus.spd = k / 3; }
+        if (a == AT_PLATE) { d.bonus.def = 8 + k * 3; d.bonus.hp = k * 8; d.bonus.vit = k / 3; }
+        return d;
+    };
+    t.weapon0 = int(it.size());
+    for (int w = 0; w < WT_COUNT; ++w)
+        for (int k = 0; k < kWeaponTiersV1; ++k) it.push_back(makeWeapon(w, k));
     t.ability0 = int(it.size());
     for (int a = 0; a < AB_COUNT; ++a)
-        for (int k = 0; k < kAbilityTiers; ++k) {
-            ItemDef d;
-            d.name = std::string(kAbil[a].noun) + " " + kAbilityTierWords[k];
-            d.cat = IC_ABILITY; d.sub = a; d.tier = k; d.icon = kAbil[a].icon;
-            d.power = kAbil[a].p0 + k * kAbil[a].pStep;
-            d.mpCost = kAbil[a].c0 + k * kAbil[a].cStep;
-            if (k >= 3) d.bonus.wis = k - 2;
-            it.push_back(d);
-        }
+        for (int k = 0; k < kAbilityTiersV1; ++k) it.push_back(makeAbility(a, k));
     t.armor0 = int(it.size());
     for (int a = 0; a < AT_COUNT; ++a)
-        for (int k = 0; k < kArmorTiers; ++k) {
-            ItemDef d;
-            d.name = std::string(kArmorNoun[a]) + " " + kArmorTierWords[k];
-            d.cat = IC_ARMOR; d.sub = a; d.tier = k; d.icon = kArmorIcon[a];
-            if (a == AT_ROBE) { d.bonus.def = 2 + k * 2; d.bonus.mp = 10 + k * 8; d.bonus.wis = k / 2; }
-            if (a == AT_LEATHER) { d.bonus.def = 4 + k * 2; d.bonus.dex = k / 2; d.bonus.spd = k / 3; }
-            if (a == AT_PLATE) { d.bonus.def = 8 + k * 3; d.bonus.hp = k * 8; d.bonus.vit = k / 3; }
-            it.push_back(d);
-        }
+        for (int k = 0; k < kArmorTiersV1; ++k) it.push_back(makeArmor(a, k));
     t.ring0 = int(it.size());
     for (int s = 0; s < ST_COUNT; ++s)
         for (int k = 0; k < kRingTiers; ++k) {
@@ -214,8 +224,23 @@ ItemTable buildItems() {
         d.note = s < 2 ? "+5 НАВСЕГДА" : "+1 НАВСЕГДА";
         it.push_back(d);
     }
-
-    // Items added after the original table go last so saved item ids stay valid.
+    // Items added after the first release go last so the ids in old saves keep their meaning.
+    {
+        ItemDef d = weapon("CORAL BOW", WT_BOW, 8, 80, 110, 2, 0, SP_P_REEF, "СХОДЯТСЯ НА 5 КЛ.: X1.3");
+        d.icon = SP_I_REEFBOW;
+        d.special = WS_CONVERGE;
+        uniq(EN_CRYPTKEEPER, d);
+    }
+    t.weaponX = int(it.size());
+    for (int w = 0; w < WT_COUNT; ++w)
+        for (int k = kWeaponTiersV1; k < kWeaponTiers; ++k) it.push_back(makeWeapon(w, k));
+    t.abilityX = int(it.size());
+    for (int a = 0; a < AB_COUNT; ++a)
+        for (int k = kAbilityTiersV1; k < kAbilityTiers; ++k) it.push_back(makeAbility(a, k));
+    t.armorX = int(it.size());
+    for (int a = 0; a < AT_COUNT; ++a)
+        for (int k = kArmorTiersV1; k < kArmorTiers; ++k) it.push_back(makeArmor(a, k));
+    // Double-shot bow: added after the extra tiers so existing item ids keep their meaning.
     {
         // Double-shot bow (UT): two arrows at -4.5 and +4.5 degrees from the aim, each piercing, 18.5 tiles/s
         // for 420 ms (7.77 tiles), volleys 1.25x as often as the base attack rate, +7% experience.
@@ -349,6 +374,7 @@ std::vector<EnemyDef> buildEnemies() {
     e[EN_BOSS].lootTier = 6;
     e[EN_THORNLORD].lootTier = 3;
     e[EN_COLOSSUS].lootTier = 4;
+    for (int i : {EN_TREANT, EN_GOLEM, EN_OGRE, EN_ASHGUARD, EN_SMITHGOLEM}) e[i].elite = true;
     return e;
 }
 
@@ -366,14 +392,21 @@ const ClassDef& classDef(int c) {
 
 const ItemDef& itemDef(int id) {
     const auto& it = items().items;
+    id = itemBase(id);
     if (id < 0 || id >= int(it.size())) return it[0];
     return it[id];
 }
 
 int itemCount() { return int(items().items.size()); }
-int weaponId(int type, int tier) { return items().weapon0 + type * kWeaponTiers + std::max(0, std::min(tier, kWeaponTiers - 1)); }
-int abilityId(int kind, int tier) { return items().ability0 + kind * kAbilityTiers + std::max(0, std::min(tier, kAbilityTiers - 1)); }
-int armorId(int type, int tier) { return items().armor0 + type * kArmorTiers + std::max(0, std::min(tier, kArmorTiers - 1)); }
+// Ids of tiers from the first release stay where they were; later tiers come from the appended block.
+static int tieredId(int base0, int baseX, int type, int tier, int tiersV1, int tiers) {
+    tier = std::max(0, std::min(tier, tiers - 1));
+    if (tier < tiersV1) return base0 + type * tiersV1 + tier;
+    return baseX + type * (tiers - tiersV1) + (tier - tiersV1);
+}
+int weaponId(int type, int tier) { return tieredId(items().weapon0, items().weaponX, type, tier, kWeaponTiersV1, kWeaponTiers); }
+int abilityId(int kind, int tier) { return tieredId(items().ability0, items().abilityX, kind, tier, kAbilityTiersV1, kAbilityTiers); }
+int armorId(int type, int tier) { return tieredId(items().armor0, items().armorX, type, tier, kArmorTiersV1, kArmorTiers); }
 int ringId(int stat, int tier) { return items().ring0 + stat * kRingTiers + std::max(0, std::min(tier, kRingTiers - 1)); }
 int hpPotId() { return items().hppot; }
 int mpPotId() { return items().mppot; }
@@ -438,4 +471,142 @@ V4 tierColor(int tier, bool unique) {
     if (tier <= 8) return {0.35f, 0.55f, 0.95f, 1};
     if (tier <= 10) return {0.7f, 0.4f, 0.95f, 1};
     return {0.95f, 0.45f, 0.25f, 1};
+}
+
+bool validItem(int id) { return id >= 0 && itemBase(id) < itemCount() && itemQuality(id) <= kMaxQuality; }
+
+int itemLootCat(int id) {
+    const ItemDef& d = itemDef(id);
+    if (d.lootCat >= 0) return d.lootCat;
+    if (d.unique) return LC_WHITE;
+    int t = d.tier;
+    switch (d.cat) {
+        case IC_HPPOT: case IC_MPPOT: return LC_BROWN;
+        case IC_STATPOT: return LC_BLUE;
+        case IC_WEAPON: return t >= 13 ? LC_RED : t >= 10 ? LC_CYAN : t >= 7 ? LC_PURPLE : LC_PINK;
+        case IC_ARMOR: return t >= 14 ? LC_RED : t >= 10 ? LC_CYAN : t >= 7 ? LC_PURPLE : LC_PINK;
+        case IC_ABILITY: return t >= 7 ? LC_RED : t >= 5 ? LC_CYAN : t >= 3 ? LC_PURPLE : LC_PINK;
+        case IC_RING: return t >= 6 ? LC_RED : t >= 5 ? LC_CYAN : t >= 2 ? LC_PURPLE : LC_PINK;
+        default: return LC_BROWN;
+    }
+}
+
+int bagSpriteCell(int lootCat) {
+    // Cyan, gold and orange borrow cells until they get their own art.
+    static const int kCell[LC_COUNT] = {0, 1, 2, 3, 2, 4, 0, 6, 6, 5};
+    return kCell[lootCat < 0 || lootCat >= LC_COUNT ? 0 : lootCat];
+}
+
+V4 lootCatColor(int lootCat) {
+    static const V4 kCol[LC_COUNT] = {{0.8f, 0.6f, 0.4f, 1},  {1, 0.45f, 0.9f, 1},  {0.65f, 0.45f, 1, 1}, {0.4f, 0.85f, 0.45f, 1},
+                                      {0.35f, 0.9f, 1, 1},    {0.4f, 0.55f, 1, 1},  {1, 0.82f, 0.25f, 1}, {1, 0.6f, 0.2f, 1},
+                                      {1, 0.3f, 0.3f, 1},     {0.92f, 0.95f, 1, 1}};
+    return kCol[lootCat < 0 || lootCat >= LC_COUNT ? 0 : lootCat];
+}
+
+V4 qualityColor(int q) {
+    static const V4 kCol[kMaxQuality + 1] = {{0.7f, 0.7f, 0.75f, 1}, {0.4f, 0.9f, 0.45f, 1}, {0.4f, 0.65f, 1, 1},
+                                             {1, 0.65f, 0.2f, 1},    {1, 0.45f, 0.85f, 1}};
+    return kCol[std::max(0, std::min(q, kMaxQuality))];
+}
+
+namespace {
+
+// ---- Drop chances. All loot balance lives here.
+// From the design doc (starting values for this project):
+constexpr float kConsumableChance = 0.20f;      // any enemy: one HP or MP potion
+constexpr float kStarterGearChance = 0.08f;     // starting-zone enemy: one piece of gear
+constexpr float kMidGearChance = 0.05f;         // mid-zone enemy: one piece of gear
+constexpr float kEliteStatPotChance = 0.05f;    // elite enemy: one stat potion
+constexpr float kBossStatPotChance = 1.0f;      // boss with a guaranteed reward: one stat potion
+constexpr float kDungeonBossHighGearChance = 0.15f;  // dungeon boss: one piece of high gear
+// Endgame boss: four independent rolls, each picks one top item the hero's class can use.
+constexpr float kEndgameWeaponChance = 0.025f;  // T14 weapon
+constexpr float kEndgameArmorChance = 0.05f;    // T15 armor
+constexpr float kEndgameAbilityChance = 0.009f; // T7 ability
+constexpr float kEndgameRingChance = 0.019f;    // T6 ring
+constexpr float kEndgameLowerRedChance = 0.20f; // project parameter: T13 weapon or T14 armor
+constexpr float kUniqueChance = 0.011f;         // per specific unique of the boss
+// Not in the doc: pet eggs (0.5%), set items (2%) and gold rewards (5%) have no items yet.
+// Bosses also roll gear of their own level a few times so progression keeps flowing.
+constexpr int kBossGearRolls = 3;
+constexpr float kBossGearChance = 0.6f;
+constexpr float kFavourWeight = 4.0f;  // items the hero's class can use are this much likelier
+
+struct TierRange {
+    int lo, hi;
+};
+
+LootGroup gearGroup(float chance, TierRange w, TierRange ab, TierRange ar, TierRange rg, int favourCls) {
+    LootGroup g{chance, {}};
+    const ClassDef* c = favourCls >= 0 ? &classDef(favourCls) : nullptr;
+    auto add = [&](float share, int types, TierRange r, int maxTier, int (*id)(int, int), int classType) {
+        r.hi = std::max(0, std::min(r.hi, maxTier - 1));
+        r.lo = std::max(0, std::min(r.lo, r.hi));
+        float each = share / float(types * (r.hi - r.lo + 1));
+        for (int t = 0; t < types; ++t)
+            for (int k = r.lo; k <= r.hi; ++k)
+                g.items.push_back({id(t, k), each * (c && (classType < 0 || t == classType) ? kFavourWeight : 1.0f)});
+    };
+    add(0.35f, WT_COUNT, w, kWeaponTiers, weaponId, c ? int(c->weapon) : 0);
+    add(0.20f, AB_COUNT, ab, kAbilityTiers, abilityId, c ? int(c->ability) : 0);
+    add(0.25f, AT_COUNT, ar, kArmorTiers, armorId, c ? int(c->armor) : 0);
+    add(0.20f, ST_COUNT, rg, kRingTiers, ringId, -1);
+    return g;
+}
+
+}  // namespace
+
+std::vector<LootGroup> lootTable(int enemyType, int favourCls) {
+    const EnemyDef& d = enemyDefs()[enemyType];
+    const int lt = d.lootTier;
+    std::vector<LootGroup> t;
+    if (!d.boss) {
+        t.push_back({kConsumableChance, {{hpPotId(), 0.7f}, {mpPotId(), 0.3f}}});
+        // Gear around the zone level; the bag colour follows whatever is picked.
+        t.push_back(gearGroup(lt <= 1 ? kStarterGearChance : kMidGearChance, {lt * 2 - 1, lt * 2 + 1}, {lt - 1, lt},
+                              {lt * 2 - 1, lt * 2 + 1}, {lt - 1, lt}, favourCls));
+        if (d.elite) {
+            LootGroup pots{kEliteStatPotChance, {}};
+            for (int s = 0; s < ST_COUNT; ++s) pots.items.push_back({statPotId(s), 1});
+            t.push_back(pots);
+        }
+        return t;
+    }
+    const bool endgame = enemyType == EN_BOSS;
+    const bool dungeonBoss = d.zone >= Z_DUNGEON && d.zone < Z_REALM_BOSS;
+    // Regular boss gear tops out at cyan (weapon T12, ability T6, armor T13, ring T5);
+    // red only comes from the endgame boss's own rows.
+    for (int k = 0; k < kBossGearRolls; ++k)
+        t.push_back(gearGroup(kBossGearChance, {lt * 2, std::min(lt * 2 + 2, 12)}, {lt, std::min(lt + 1, 6)},
+                              {lt * 2, std::min(lt * 2 + 2, 13)}, {lt, std::min(lt + 1, 5)}, favourCls));
+    if (endgame || dungeonBoss) {
+        LootGroup pots{kBossStatPotChance, {}};
+        for (int s = 0; s < ST_COUNT; ++s) pots.items.push_back({statPotId(s), 1});
+        t.push_back(pots);
+    }
+    // High (cyan) gear: weapon T10-T12, ability T5-T6, armor T10-T13, ring T5.
+    if (dungeonBoss) t.push_back(gearGroup(kDungeonBossHighGearChance, {10, 12}, {5, 6}, {10, 13}, {5, 5}, favourCls));
+    if (endgame) {
+        // Only gear the hero's class can use; without a class, any type.
+        const ClassDef* c = favourCls >= 0 ? &classDef(favourCls) : nullptr;
+        LootGroup wpn{kEndgameWeaponChance, {}}, arm{kEndgameArmorChance, {}}, abl{kEndgameAbilityChance, {}},
+            rng{kEndgameRingChance, {}}, lower{kEndgameLowerRedChance, {}};
+        for (int w = 0; w < WT_COUNT; ++w)
+            if (!c || w == c->weapon) {
+                wpn.items.push_back({weaponId(w, 14), 1});
+                lower.items.push_back({weaponId(w, 13), 1});
+            }
+        for (int a = 0; a < AT_COUNT; ++a)
+            if (!c || a == c->armor) {
+                arm.items.push_back({armorId(a, 15), 1});
+                lower.items.push_back({armorId(a, 14), 1});
+            }
+        for (int a = 0; a < AB_COUNT; ++a)
+            if (!c || a == c->ability) abl.items.push_back({abilityId(a, 7), 1});
+        for (int s = 0; s < ST_COUNT; ++s) rng.items.push_back({ringId(s, 6), 1});
+        for (auto* g : {&wpn, &arm, &abl, &rng, &lower}) t.push_back(*g);
+    }
+    for (int u : d.uniques) t.push_back({kUniqueChance, {{u, 1}}});
+    return t;
 }

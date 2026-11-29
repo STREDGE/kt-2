@@ -21,7 +21,6 @@
 APK: нужны Android SDK (platform 35, NDK, CMake 3.22.1), JDK 17+ и Gradle 8.10 — `gradle -p android assembleRelease`.
 Демо-сборка, где новый стрелок сразу получает лук с двойным выстрелом: `gradle -p android assembleRelease -PdemoBow=ON` (на компьютере — флаг `--bow`).
 
-## Спрайты из PNG
+## Графика
 
-Полноцветные спрайты 32×32 лежат в `assets/sprites` и встраиваются в код через `src/game/png_art.h`.
-После изменения PNG пересоберите заголовок: `python3 tools/png_to_header.py` (нужен Pillow).
+Мешки добычи берутся из `art/loot_bags.png` (7 ячеек по 32×32). Лук Coral Bow и его стрела — `art/reef_bow.png` и `art/reef_arrow.png` (32×32), наброски лежат в `art/concepts/`. Лук с двойным выстрелом и его стрела — `art/double_shot_bow.png` и `art/double_shot_arrow.png`. Категории мешков, их приоритет и все шансы выпадения — в конце `src/game/content.cpp` (`itemLootCat`, `lootTable`). После правки картинки пересоберите её данные: `python3 tools/png_to_inc.py art/loot_bags.png src/game/loot_bags.inc kLootBags` (для лука — `art/reef_bow.png src/game/reef_bow.inc kReefBow`, для стрелы — `art/reef_arrow.png src/game/reef_arrow.inc kReefArrow`).

@@ -1,7 +1,5 @@
 #include "sprites.h"
 
-#include "png_art.h"
-
 #include <cstring>
 #include <vector>
 
@@ -183,19 +181,11 @@ const ClassArt kClassArt[16] = {
      {"..www.yo", ".wkwkwn.", ".wwwwn..", "..RRRs..", ".RRRRR..", ".RoRRR..", ".RRRRR..", ".NN.NN.."}},
 };
 
-struct BigArt {
-    SpriteId id;
-    const char* rows[16];
-};
-
-// Detailed 16x16 loot bags, one per value tier.
-const BigArt kBigArt[] = {
-    {SP_BAG_BROWN, {"................", "......NN........", ".....NuuN.......", "......NN..N.....", ".....nnnnN......", "....nuunnnn.....", "...nunnnnnnn....", "..nunnnnUUnnn...", "..nnnnnUuuUnn...", ".nnnnnnUuuUnnn..", ".nnUnnnnUUnnnn..", ".nnnnnnnnnnnUn..", "..nnnUnnnnnnnn..", "..UnnnnnnnUnnU..", "...UUnnnnnnUU...", ".....UUUUUU....."}},
-    {SP_BAG_PURPLE, {"................", "......PPPP......", ".....PvvvvP.....", "......PyyP......", ".....PppppP.....", "....PvppppppP...", "...PvpppppppP...", "..PvppPpppPppP..", "..PpppPpppPppP..", "..PpppPpppPppP..", "..PpppPpppPppP..", "..PppppPPPpppP..", "...PpppppppppP..", "....PPpppppPP...", "......PPPPP.....", "................"}},
-    {SP_BAG_PINK, {"................", ".....QQ..QQ.....", "....QjjQQjjQ....", ".....QQjjQQ.....", "......QqqQ......", ".....QqqqqQ.....", "....QjqqqqqQ....", "...QjqqqqqqqQ...", "..QjqqqyyqqqqQ..", "..QqqqyYYyqqqQ..", "..QqqqqyyqqqqQ..", "..QqqqqqqqqqqQ..", "...QqqqqqqqqQ...", "....QQqqqqQQ....", "......QQQQ......", "................"}},
-    {SP_BAG_RED, {"................", "......YYYY......", ".....YyyyyY.....", "......ZzzZ......", ".....ZzzzzZ.....", "....ZizzzzzZ....", "...ZizzzzzzzZ...", "..ZizzYYYYzzzZ..", "..ZzzYyiiyYzzZ..", "..ZzzYizziYzzZ..", "..ZzzYyiiyYzzZ..", "..ZzzzYYYYzzzZ..", "...ZzzzzzzzzZ...", "....ZZzzzzZZ....", "......ZZZZ......", "................"}},
-    {SP_BAG_WHITE, {".......f........", "......fwf.......", ".....dFFFd......", "......FwwF......", ".....dwwwwd.....", "....dwwwwwwd....", "...dwfwwwwwwd...", "..dwfwwFFwwwwd..", "..dwwwFccFwwwd..", "..dwwFcwwcFwwd..", "..dwwwFccFwwwd..", "..dwwwwFFwwwwd..", "...dwwwwwwwwd...", "....ddwwwwdd....", "......dddd......", "................"}},
-};
+#include "loot_bags.inc"
+#include "reef_arrow.inc"
+#include "reef_bow.inc"
+#include "double_shot_arrow.inc"
+#include "double_shot_bow.inc"
 
 constexpr int kAtlasSize = 512;
 constexpr int kCell = 10;
@@ -318,49 +308,24 @@ void Atlas::build() {
                    float(cy + 8) / kAtlasSize - e};
         tileColor[t] = {sr / 64.0f / 255.0f, sg / 64.0f / 255.0f, sb / 64.0f / 255.0f, 1};
     }
-    // Large sprites live in their own row of 18x18 cells below the tiles.
-    int by0 = ty0 + 16;
-    for (size_t i = 0; i < sizeof(kBigArt) / sizeof(kBigArt[0]); ++i) {
-        const BigArt& art = kBigArt[i];
-        int cx = 4 + int(i) * 20, cy = by0;
-        bool solid[16][16] = {};
-        for (int y = 0; y < 16; ++y)
-            for (int x = 0; x < 16; ++x) {
-                unsigned char r, g, b;
-                if (lookup(art.rows[y][x], r, g, b)) {
-                    solid[y][x] = true;
-                    setPx(px, cx + 1 + x, cy + 1 + y, r, g, b, 255);
-                }
-            }
-        for (int y = -1; y <= 16; ++y)
-            for (int x = -1; x <= 16; ++x) {
-                if (x >= 0 && y >= 0 && x < 16 && y < 16 && solid[y][x]) continue;
-                bool near = false;
-                for (int k = 0; k < 4 && !near; ++k) {
-                    int nx = x + (k == 0) - (k == 1), ny = y + (k == 2) - (k == 3);
-                    near = nx >= 0 && ny >= 0 && nx < 16 && ny < 16 && solid[ny][nx];
-                }
-                if (near) setPx(px, cx + 1 + x, cy + 1 + y, 10, 8, 14, 255);
-            }
-        sprite[art.id] = {float(cx) / kAtlasSize, float(cy) / kAtlasSize, float(cx + 18) / kAtlasSize,
-                          float(cy + 18) / kAtlasSize};
-    }
-    // Full-colour 32x32 PNG sprites (assets/sprites) in their own row below the large sprites.
-    struct PngArt {
-        SpriteId id;
-        const unsigned char* rgba;
-    };
-    const PngArt pngArt[] = {{SP_I_BOW_UT, kDoubleShotBowPng}, {SP_P_ARROW_UT, kDoubleShotArrowPng}};
-    int py0 = by0 + 22;
-    for (size_t i = 0; i < sizeof(pngArt) / sizeof(pngArt[0]); ++i) {
-        int cx = 4 + int(i) * (kPngArtSize + 4), cy = py0;
-        for (int y = 0; y < kPngArtSize; ++y)
-            for (int x = 0; x < kPngArtSize; ++x) {
-                const unsigned char* s = pngArt[i].rgba + (size_t(y) * kPngArtSize + x) * 4;
+    // 32x32 art (loot bags, the reef bow and its arrow) is copied pixel for pixel from art/*.png,
+    // in a row of square cells below the tiles.
+    int by0 = ty0 + 16, bigCell = 0;
+    auto big = [&](SpriteId id, const unsigned char* src, int srcW, int srcX, int size) {
+        int cx = 4 + bigCell++ * (size + 2), cy = by0;
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x) {
+                const unsigned char* s = &src[(size_t(y) * srcW + srcX + x) * 4];
                 if (s[3]) setPx(px, cx + x, cy + y, s[0], s[1], s[2], s[3]);
             }
-        sprite[pngArt[i].id] = {float(cx) / kAtlasSize, float(cy) / kAtlasSize, float(cx + kPngArtSize) / kAtlasSize,
-                                float(cy + kPngArtSize) / kAtlasSize};
-    }
+        sprite[id] = {float(cx) / kAtlasSize, float(cy) / kAtlasSize, float(cx + size) / kAtlasSize,
+                      float(cy + size) / kAtlasSize};
+    };
+    for (int i = 0; i < kLootBagsW / kLootBagsH && i <= SP_BAG_RED - SP_BAG_BROWN; ++i)
+        big(SpriteId(SP_BAG_BROWN + i), kLootBags, kLootBagsW, i * kLootBagsH, kLootBagsH);
+    big(SP_I_REEFBOW, kReefBow, kReefBowW, 0, kReefBowH);
+    big(SP_P_REEF, kReefArrow, kReefArrowW, 0, kReefArrowH);
+    big(SP_I_BOW_UT, kDoubleShotBow, kDoubleShotBowW, 0, kDoubleShotBowH);
+    big(SP_P_ARROW_UT, kDoubleShotArrow, kDoubleShotArrowW, 0, kDoubleShotArrowH);
     tex = createTextureRGBA(kAtlasSize, kAtlasSize, px.data(), true);
 }

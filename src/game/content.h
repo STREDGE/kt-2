@@ -16,10 +16,35 @@ enum AbilityKind {
 };
 enum StatId { ST_HP, ST_MP, ST_ATT, ST_DEF, ST_SPD, ST_DEX, ST_VIT, ST_WIS, ST_COUNT };
 enum ItemCat { IC_NONE, IC_WEAPON, IC_ABILITY, IC_ARMOR, IC_RING, IC_HPPOT, IC_MPPOT, IC_STATPOT };
+enum WeaponSpecial { WS_NONE, WS_CONVERGE };
 enum EquipSlot { ES_WEAPON, ES_ABILITY, ES_ARMOR, ES_RING, ES_COUNT };
 
-constexpr int kWeaponTiers = 13, kAbilityTiers = 7, kArmorTiers = 14, kRingTiers = 7;
+// Tiers start at T0. Weapons reach T14, armor T15, abilities T7, rings T6.
+constexpr int kWeaponTiers = 15, kAbilityTiers = 8, kArmorTiers = 16, kRingTiers = 7;
 constexpr int kInvSize = 8;
+
+// Loot bag categories, from lowest to highest priority: a bag takes the highest category among its items.
+enum LootCat {
+    LC_BROWN,   // common consumables: HP and MP potions
+    LC_PINK,    // starter gear
+    LC_PURPLE,  // mid gear, boss marks, some consumables
+    LC_EGG,     // pet eggs
+    LC_CYAN,    // high gear, some uniques when set on the item
+    LC_BLUE,    // permanent stat potions
+    LC_GOLD,    // keys, blueprints, skins, pet food, event tokens
+    LC_ORANGE,  // set gear
+    LC_RED,     // top tier gear
+    LC_WHITE,   // rare uniques outside the tier scale
+    LC_COUNT
+};
+
+// Item ids carry the rolled quality in their top bits; the rest is the index into the item table.
+// Quality is the number of enchantment slots: 0 common, 1 uncommon, 2 rare, 3 legendary, 4 divine.
+constexpr int kQualityShift = 13, kMaxQuality = 4;
+constexpr int kItemIdMask = (1 << kQualityShift) - 1;
+inline int itemBase(int id) { return id & kItemIdMask; }
+inline int itemQuality(int id) { return (id >> kQualityShift) & 7; }
+inline int withQuality(int id, int q) { return itemBase(id) | (q << kQualityShift); }
 constexpr int kMaxLevel = 20;
 
 struct Stats {
@@ -45,6 +70,9 @@ struct ItemDef {
     int sub = 0;   // weapon type / ability kind / armor type / ring or potion stat
     int tier = 0;
     bool unique = false;
+    int lootCat = -1;     // explicit bag category (LootCat), -1 = derived from category and tier
+    int minQuality = 0;   // e.g. 2 for shiny versions of uniques
+    int special = WS_NONE;  // weapon firing pattern beyond plain shots/spread
     SpriteId icon = SP_I_RING;
     int dmgMin = 0, dmgMax = 0;
     int shots = 0;      // weapon override, 0 = weapon default
@@ -106,6 +134,17 @@ struct EnemyDef {
     float portalChance = 0;
     std::vector<int> uniques;  // unique item ids this boss can drop
     int lootTier = 0;
+    bool elite = false;        // rolls the elite stat potion group
+};
+
+// One roll of a loot table: with probability `chance` one item drops, picked by weight.
+struct LootEntry {
+    int item;
+    float weight;
+};
+struct LootGroup {
+    float chance;
+    std::vector<LootEntry> items;
 };
 
 enum EnemyType {
@@ -149,4 +188,11 @@ const std::vector<DungeonDef>& dungeons();
 int xpForLevel(int level);
 const char* statName(int s);
 V4 tierColor(int tier, bool unique);
+bool validItem(int id);
+int itemLootCat(int id);
+int bagSpriteCell(int lootCat);  // cell in art/loot_bags.png
+V4 lootCatColor(int lootCat);
+V4 qualityColor(int q);
+// Loot tables per enemy type; favourCls (or -1) raises the weight of items that class can use.
+std::vector<LootGroup> lootTable(int enemyType, int favourCls);
 std::vector<int> zoneMonsters(int zone);
